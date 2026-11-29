@@ -18,6 +18,8 @@ type WsEvent =
 	| { kind: "open" }
 	| { kind: "message"; data: string }
 	| { kind: "binary"; len: number; data_b64: string }
+	| { kind: "ping" }
+	| { kind: "pong" }
 	| { kind: "close"; code: number; reason: string }
 	| { kind: "error"; message: string };
 
@@ -73,6 +75,7 @@ export class TauriWebSocket {
 	onmessage: ((event: MessageEvent) => void) | null = null;
 	onclose: ((event: CloseEvent) => void) | null = null;
 	onerror: ((event: Event) => void) | null = null;
+	onkeepalive: (() => void) | null = null;
 
 	readonly url: string;
 
@@ -151,6 +154,10 @@ export class TauriWebSocket {
 			case "close":
 				appLog.debug("[chat-ws:tauri] event: close", event);
 				this.dispatchClose(event.code, event.reason);
+				return;
+			case "ping":
+			case "pong":
+				this.onkeepalive?.();
 				return;
 			case "error":
 				appLog.warn("[chat-ws:tauri] event: error", event.message);

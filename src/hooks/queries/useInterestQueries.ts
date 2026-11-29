@@ -7,6 +7,7 @@ import * as chatDb from "../../services/chatDb";
 import { fetchAndStoreAvatar } from "../../services/avatarStore";
 import { extractMediaHashFromUrl } from "../../utils/media";
 import {
+	collectRecentViewerRefreshIds,
 	fromStoredView,
 	toStoredView,
 	normalizeViews,
@@ -104,21 +105,22 @@ export function useInterestData() {
 			const normalizedTaps = normalizeTaps(tapsResponse, t);
 			const cacheResolvedSentTaps = normalizeSentTaps(sentTapsResponse, browseIdIndex);
 
-			// Refresh favorite profiles & hydrate any views/sent-taps that have a real
-			// profileId (including WebSocket-exposed views) via POST /v3/profiles.
-			const favoriteRefreshIds = new Set<string>();
+			// Refresh favorite profiles & newest non-preview viewers via POST /v3/profiles
+			// so display name edits and full medias photo hashes stay captured.
+			const favoriteRefreshIds: string[] = [];
 			for (const [profileId, entry] of dbDirectory.byProfileId) {
 				if (entry.isFavorite) {
-					favoriteRefreshIds.add(profileId);
+					favoriteRefreshIds.push(profileId);
 				}
 			}
+			const refreshIds = collectRecentViewerRefreshIds(normalizedViews, favoriteRefreshIds, 50);
 
 			const [enrichedViewsResult, enrichedSentResult] = await Promise.all([
 				enrichInterestItemsWithProfiles(normalizedViews, api.getProfilesByIds, {
-					refreshIds: favoriteRefreshIds,
+					refreshIds,
 				}),
 				enrichInterestItemsWithProfiles(cacheResolvedSentTaps, api.getProfilesByIds, {
-					refreshIds: favoriteRefreshIds,
+					refreshIds: new Set(favoriteRefreshIds),
 				}),
 			]);
 
@@ -172,7 +174,7 @@ export function useInterestData() {
 			for (const item of [...enrichedViewsResult.items, ...normalizedTaps, ...enrichedSentResult.items]) {
 				if (item.imageHash) viewerHashes.add(item.imageHash);
 			}
-			for (const hash of Array.from(viewerHashes).slice(0, 25)) {
+			for (const hash of Array.from(viewerHashes).slice(0, 30)) {
 				void fetchAndStoreAvatar(hash);
 			}
 

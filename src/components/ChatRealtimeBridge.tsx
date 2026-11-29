@@ -73,6 +73,7 @@ import {
 	isTapNotificationsEnabled,
 } from "../utils/notificationSettings";
 import { notifyLocal, clearChatNotifications } from "../services/localNotify";
+import { validateMediaHash } from "../utils/media";
 
 let cachedIsAndroid: boolean | null = null;
 function isAndroidRuntime(): boolean {
@@ -253,6 +254,7 @@ function parseTapPayload(payload: unknown): TapReceivedDetail | null {
 
 export type ViewReceivedDetail = {
 	profileId: string;
+	displayName: string | null;
 	imageHash: string | null;
 	timestamp: number;
 	viewedCount: number;
@@ -261,13 +263,54 @@ export type ViewReceivedDetail = {
 function parseViewPayload(payload: unknown): ViewReceivedDetail | null {
 	if (!payload || typeof payload !== "object") return null;
 	const r = payload as Record<string, unknown>;
-	const mostRecent = r.mostRecent as Record<string, unknown> | undefined;
-	if (!mostRecent) return null;
+	const mostRecent =
+		r.mostRecent && typeof r.mostRecent === "object"
+			? (r.mostRecent as Record<string, unknown>)
+			: r;
+
+	const rawId =
+		mostRecent.profileId ??
+		mostRecent.viewerProfileId ??
+		mostRecent.senderId ??
+		mostRecent.id ??
+		r.profileId ??
+		r.viewerProfileId;
+	const profileId =
+		typeof rawId === "number" && Number.isFinite(rawId)
+			? String(rawId)
+			: typeof rawId === "string" && rawId.trim().length > 0
+				? rawId.trim()
+				: null;
+	if (!profileId || profileId === "undefined" || profileId === "null") {
+		return null;
+	}
+
+	const rawHash =
+		mostRecent.photoHash ??
+		mostRecent.profileImageMediaHash ??
+		mostRecent.mediaHash ??
+		r.photoHash ??
+		r.profileImageMediaHash;
+	const imageHash = typeof rawHash === "string" && rawHash.trim() ? rawHash.trim() : null;
+
+	const rawName =
+		mostRecent.displayName ??
+		mostRecent.name ??
+		mostRecent.senderDisplayName ??
+		r.displayName;
+	const displayName =
+		typeof rawName === "string" && rawName.trim() && rawName.trim() !== `Profile ${profileId}`
+			? rawName.trim()
+			: null;
+
+	const rawTs = mostRecent.timestamp ?? mostRecent.lastViewedAt ?? mostRecent.lastViewed ?? r.timestamp;
+	const tsNum = typeof rawTs === "number" ? rawTs : typeof rawTs === "string" ? Number(rawTs) : NaN;
 
 	return {
-		profileId: String(mostRecent.profileId),
-		imageHash: (mostRecent.photoHash as string) || null,
-		timestamp: Number(mostRecent.timestamp) || Date.now(),
+		profileId,
+		displayName,
+		imageHash,
+		timestamp: Number.isFinite(tsNum) && tsNum > 0 ? tsNum : Date.now(),
 		viewedCount: Number(r.viewedCount) || 0,
 	};
 }
@@ -315,6 +358,11 @@ export function ChatRealtimeBridge() {
 	useEffect(() => {
 		callMethodRef.current = callMethod;
 	}, [callMethod]);
+
+	const apiFunctionsRef = useRef(apiFunctions);
+	useEffect(() => {
+		apiFunctionsRef.current = apiFunctions;
+	}, [apiFunctions]);
 
 	const tRef = useRef(t);
 	useEffect(() => {
@@ -556,6 +604,83 @@ export function ChatRealtimeBridge() {
 			}
 		};
 
+		const hydrateIncomingViewerProfile = async (view: ViewReceivedDetail): Promise<void> => {
+			if (view.profileId.startsWith("preview:")) {
+				return;
+			}
+			try {
+				const raw = await apiFunctionsRef.current.getProfilesByIds([view.profileId]);
+				const profiles =
+					raw &&
+					typeof raw === "object" &&
+					Array.isArray((raw as { profiles?: unknown }).profiles)
+						? (raw as { profiles: unknown[] }).profiles
+						: [];
+				const match = profiles.find(
+					(p) =>
+						p &&
+						typeof p === "object" &&
+						String((p as { profileId?: unknown }).profileId ?? "") === view.profileId,
+				);
+				if (!match || typeof match !== "object") {
+					return;
+				}
+				const record = match as Record<string, unknown>;
+				const rawName = typeof record.displayName === "string" ? record.displayName.trim() : "";
+				const displayName =
+					rawName && rawName !== `Profile ${view.profileId}`
+						? rawName
+						: view.displayName;
+				const medias = Array.isArray(record.medias)
+					? record.medias
+							.map((m) =>
+								m && typeof m === "object"
+									? (m as { mediaHash?: unknown }).mediaHash
+									: null,
+							)
+							.filter((h): h is string => typeof h === "string" && validateMediaHash(h))
+					: [];
+				const directHash =
+					typeof record.profileImageMediaHash === "string" &&
+					validateMediaHash(record.profileImageMediaHash)
+						? record.profileImageMediaHash.trim()
+						: null;
+				const primaryImageHash = directHash ?? medias[0] ?? view.imageHash;
+				const isFavorite = record.isFavorite === true || record.favorite === true;
+
+				await Promise.all([
+					chatDb.upsertKnownProfiles([
+						{
+							profileId: view.profileId,
+							displayName,
+							primaryImageHash,
+							extraImageHashes: medias,
+							isFavorite: isFavorite || undefined,
+						},
+					]),
+					interestViewsStore.upsertMany([
+						{
+							profileId: view.profileId,
+							displayName: displayName ?? "",
+							imageHash: primaryImageHash,
+							timestamp: view.timestamp,
+							viewCount: 1,
+						},
+					]),
+				]);
+
+				const hashesToCache = new Set<string>();
+				if (primaryImageHash) hashesToCache.add(primaryImageHash);
+				for (const h of medias) hashesToCache.add(h);
+				for (const hash of hashesToCache) {
+					void fetchAndStoreAvatar(hash).catch(() => {});
+				}
+				void queryClient.invalidateQueries({ queryKey: ["interest", "list"] });
+			} catch {
+				// Best-effort hydration; viewerChaser pass will retry if reachable.
+			}
+		};
+
 		// Any incoming activity from a profile whose conversation is
 		// currently archived (typing, a read receipt, a tap, a view, a
 		// message) is a live signal they might be reachable again — recheck
@@ -738,12 +863,13 @@ export function ChatRealtimeBridge() {
 					if (view) {
 						appLog.debug(`[chat-ws:bridge] Incoming view received. Total views: ${view.viewedCount}`);
 						// Persist the exposed profileId + imageHash immediately before
-						// the /v6/views refetch strips profileId from preview items.
+						// the /v7/views/list refetch strips profileId from preview items,
+						// and immediately hydrate displayName + medias regardless of visibility.
 						void Promise.all([
 							interestViewsStore.upsertMany([
 								{
 									profileId: view.profileId,
-									displayName: "",
+									displayName: view.displayName ?? "",
 									imageHash: view.imageHash,
 									timestamp: view.timestamp,
 									viewCount: 1,
@@ -753,6 +879,7 @@ export function ChatRealtimeBridge() {
 								.upsertKnownProfiles([
 									{
 										profileId: view.profileId,
+										displayName: view.displayName,
 										primaryImageHash: view.imageHash,
 									},
 								])
@@ -762,12 +889,16 @@ export function ChatRealtimeBridge() {
 									}
 								}),
 						]).catch(() => {});
+						if (view.imageHash) {
+							void fetchAndStoreAvatar(view.imageHash).catch(() => {});
+						}
 						window.dispatchEvent(
 							new CustomEvent<ViewReceivedDetail>(VIEW_RECEIVED_EVENT, {
 								detail: view,
 							}),
 						);
 						maybeUnarchiveOnActivity(view.profileId);
+						void hydrateIncomingViewerProfile(view);
 					}
 				}
 
@@ -994,9 +1125,10 @@ export function ChatRealtimeBridge() {
 		manager.start();
 		setActiveRealtimeManager(manager);
 
-		// Handle Foreground/Background shifts on Android
+		// Handle Foreground/Background shifts on Android (Desktop keeps the Rust
+		// tokio-tungstenite socket connected across minimize/focus transitions).
 		const handleVisibilityChange = () => {
-			if (document.visibilityState === "visible") {
+			if (document.visibilityState === "visible" && isAndroidRuntime()) {
 				// appLog.debug("[chat-ws:bridge] app visible; checking connection...");
 				// Restarting the manager is the safest way to ensure a fresh,
 				// functional socket after a potentially long background sleep.

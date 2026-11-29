@@ -329,7 +329,7 @@ export class ChatRealtimeManager {
 		// appLog.debug("[chat-ws] connect() invoked");
 		this.clearReconnect();
 
-		if (this.socket) {
+			if (this.socket) {
 			// appLog.debug("[chat-ws] cleaning up existing socket before new connect");
 			const oldSocket = this.socket;
 			this.socket = null;
@@ -338,6 +338,7 @@ export class ChatRealtimeManager {
 				oldSocket.onmessage = null;
 				oldSocket.onerror = null;
 				oldSocket.onclose = null;
+				(oldSocket as WebSocket & { onkeepalive?: (() => void) | null }).onkeepalive = null;
 				oldSocket.close();
 			} catch (error) {
 				appLog.warn("[chat-ws] error closing old socket", error);
@@ -359,6 +360,12 @@ export class ChatRealtimeManager {
 				: new WebSocket(url);
 
 			this.socket = socket;
+
+			(socket as WebSocket & { onkeepalive?: (() => void) | null }).onkeepalive = () => {
+				if (this.socket === socket && !this.stopped) {
+					this.markActivity();
+				}
+			};
 
 			socket.onopen = () => {
 				if (this.socket !== socket) {
@@ -425,6 +432,7 @@ export class ChatRealtimeManager {
 				this.clearHeartbeat();
 				this.clearLiveness();
 				this.clearPendingCommands(new Error("WebSocket closed"));
+				(socket as WebSocket & { onkeepalive?: (() => void) | null }).onkeepalive = null;
 				this.socket = null;
 				if (this.stopped) {
 					if (!this.suppressDisconnectStatus) {

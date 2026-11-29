@@ -34,6 +34,10 @@ const SEEN_SETTINGS_KEY = "seenTimestamps";
 
 let seenCache: SeenTimestamps = DEFAULT_SEEN;
 
+export function resetSeenCache(): void {
+	seenCache = DEFAULT_SEEN;
+}
+
 export async function loadSeenCache(): Promise<void> {
 	try {
 		const stored = await getSetting<Partial<SeenTimestamps>>(SEEN_SETTINGS_KEY);

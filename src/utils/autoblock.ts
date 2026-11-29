@@ -46,6 +46,10 @@ const AUTOMATION_SETTINGS_KEY = "automation";
 
 let automationCache: AutomationSettings = DEFAULT_AUTOMATION_SETTINGS;
 
+export function resetAutomationCache(): void {
+    automationCache = DEFAULT_AUTOMATION_SETTINGS;
+}
+
 /**
  * Populates the in-memory automation cache from the active profile's db.
  * Awaited by AuthContext before it flips settingsReady, so by the time any

@@ -23,11 +23,20 @@ const inFlight = new Map<string, Promise<void>>();
 // Synchronous in-memory cache so render code (which can't await a DB read)
 // can prefer the locally-stored copy once it's available. Populated as
 // fetchAndStoreMedia resolves (whether by downloading or finding a DB hit).
+const MAX_MEDIA_MEMORY_ENTRIES = 200;
 const memoryCache = new Map<string, string>();
 const cacheListeners = new Set<() => void>();
 
 function setCachedMediaUri(mediaKey: string, uri: string): void {
+	if (memoryCache.has(mediaKey)) {
+		memoryCache.delete(mediaKey);
+	}
 	memoryCache.set(mediaKey, uri);
+	while (memoryCache.size > MAX_MEDIA_MEMORY_ENTRIES) {
+		const oldestKey = memoryCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		memoryCache.delete(oldestKey);
+	}
 	for (const listener of cacheListeners) {
 		listener();
 	}

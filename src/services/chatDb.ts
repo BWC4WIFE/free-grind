@@ -571,6 +571,28 @@ async function initChatDbSchema(db: Database, label: string): Promise<void> {
 					"CREATE INDEX IF NOT EXISTS idx_profile_photo_history_hash ON profile_photo_history(image_hash)",
 				);
 
+				await db.execute(`
+					CREATE TABLE IF NOT EXISTS profile_display_name_history (
+						id TEXT PRIMARY KEY,
+						profile_id TEXT NOT NULL,
+						display_name TEXT NOT NULL,
+						first_seen_at INTEGER NOT NULL,
+						last_seen_at INTEGER NOT NULL,
+						source_profile_id TEXT
+					)
+				`);
+				try {
+					await db.execute("ALTER TABLE profile_display_name_history ADD COLUMN source_profile_id TEXT");
+				} catch {
+					// already migrated
+				}
+				await db.execute(
+					"CREATE INDEX IF NOT EXISTS idx_profile_display_name_history_profile ON profile_display_name_history(profile_id, last_seen_at DESC)",
+				);
+				await db.execute(
+					"CREATE INDEX IF NOT EXISTS idx_profile_display_name_history_name ON profile_display_name_history(display_name)",
+				);
+
 				try {
 					await db.execute("ALTER TABLE conversations ADD COLUMN source_owner_id TEXT");
 				} catch {
@@ -782,6 +804,12 @@ export async function setActiveChatDbUser(profileId: number | null): Promise<voi
 		return;
 	}
 
+	invalidateKnownProfileDirectoryCache();
+
+	// Wait for any already-queued writes on the outgoing connection to settle
+	// before closing its SQLite pool.
+	await writeQueue.catch(() => undefined);
+
 	if (dbPromise) {
 		try {
 			const db = await dbPromise;
@@ -904,6 +932,7 @@ export async function upsertConversation(
 				sourceProfileId,
 			};
 			await writeKnownProfileTx(db, knownEntry, now);
+			invalidateKnownProfileDirectoryCache();
 			mirrorToMasterDb("upsert-conversation-known-profile", async (mdb) => {
 				await writeKnownProfileTx(mdb, knownEntry, now);
 			});
@@ -3137,6 +3166,15 @@ export interface StoredProfilePhotoHistoryEntry {
 	sourceProfileId?: string | null;
 }
 
+export interface StoredProfileDisplayNameHistoryEntry {
+	id: string;
+	profileId: string;
+	displayName: string;
+	firstSeenAt: number;
+	lastSeenAt: number;
+	sourceProfileId?: string | null;
+}
+
 export interface KnownProfileDirectoryEntry extends StoredKnownProfile {
 	photoChangeCount: number;
 }
@@ -3163,6 +3201,15 @@ type ProfilePhotoHistoryRow = {
 	id: string;
 	profile_id: string;
 	image_hash: string;
+	first_seen_at: number;
+	last_seen_at: number;
+	source_profile_id: string | null;
+};
+
+type ProfileDisplayNameHistoryRow = {
+	id: string;
+	profile_id: string;
+	display_name: string;
 	first_seen_at: number;
 	last_seen_at: number;
 	source_profile_id: string | null;
@@ -3199,10 +3246,12 @@ async function writeKnownProfileTx(
 	const profileId = sanitizeProfileId(entry.profileId);
 	if (!profileId) return [];
 
-	const displayName =
+	const rawDisplayName =
 		typeof entry.displayName === "string" && entry.displayName.trim().length > 0
 			? entry.displayName.trim()
 			: null;
+	const displayName =
+		rawDisplayName && rawDisplayName !== `Profile ${profileId}` ? rawDisplayName : null;
 	const primaryImageHash =
 		typeof entry.primaryImageHash === "string" && entry.primaryImageHash.trim().length > 0
 			? entry.primaryImageHash.trim()
@@ -3241,6 +3290,21 @@ async function writeKnownProfileTx(
 				source_profile_id = COALESCE(NULLIF(profile_photo_history.source_profile_id, ''), excluded.source_profile_id)
 			`,
 			[`${profileId}:${hash}`, profileId, hash, now, sourceProfileId],
+		);
+	}
+
+	if (displayName) {
+		await db.execute(
+			`
+			INSERT INTO profile_display_name_history (
+				id, profile_id, display_name, first_seen_at, last_seen_at, source_profile_id
+			) VALUES ($1, $2, $3, $4, $4, $5)
+			ON CONFLICT(id) DO UPDATE SET
+				first_seen_at = MIN(profile_display_name_history.first_seen_at, excluded.first_seen_at),
+				last_seen_at = MAX(profile_display_name_history.last_seen_at, excluded.last_seen_at),
+				source_profile_id = COALESCE(NULLIF(profile_display_name_history.source_profile_id, ''), excluded.source_profile_id)
+			`,
+			[`${profileId}:${displayName}`, profileId, displayName, now, sourceProfileId],
 		);
 	}
 
@@ -3297,6 +3361,7 @@ export async function upsertKnownProfiles(
 			}
 		}
 	});
+	invalidateKnownProfileDirectoryCache();
 	const mergedEntries = Array.from(merged.values());
 	mirrorToMasterDb("upsert-known-profiles", async (mdb) => {
 		for (const entry of mergedEntries) {
@@ -3377,6 +3442,7 @@ export async function setKnownProfileFavorite(
 	await executeWithLockRetry(db, "set-known-profile-favorite", async () => {
 		await writeKnownProfileFavoriteTx(db, id, isFavorite, now);
 	});
+	invalidateKnownProfileDirectoryCache();
 	const activeOwnerId = getActiveDbOwnerId();
 	mirrorToMasterDb("set-known-profile-favorite", async (mdb) => {
 		await writeKnownProfileFavoriteTx(mdb, id, isFavorite, now);
@@ -3401,35 +3467,50 @@ export async function setKnownProfileFavorite(
 	});
 }
 
-export async function getProfilePhotoHistory(
+type ProfileHistoryBaseRow = {
+	id: string;
+	profile_id: string;
+	first_seen_at: number;
+	last_seen_at: number;
+	source_profile_id: string | null;
+};
+
+type ProfileHistoryBaseEntry = {
+	id: string;
+	profileId: string;
+	firstSeenAt: number;
+	lastSeenAt: number;
+	sourceProfileId?: string | null;
+};
+
+async function queryMergedProfileHistory<
+	TRow extends ProfileHistoryBaseRow,
+	TEntry extends ProfileHistoryBaseEntry,
+>(
+	table: "profile_photo_history" | "profile_display_name_history",
+	valueColumn: "image_hash" | "display_name",
 	profileId: string,
-): Promise<StoredProfilePhotoHistoryEntry[]> {
+	mapRow: (row: TRow) => TEntry,
+): Promise<TEntry[]> {
 	const id = sanitizeProfileId(profileId);
 	if (!id) return [];
 	const query = `
-		SELECT id, profile_id, image_hash, first_seen_at, last_seen_at, source_profile_id
-		FROM profile_photo_history
+		SELECT id, profile_id, ${valueColumn}, first_seen_at, last_seen_at, source_profile_id
+		FROM ${table}
 		WHERE profile_id = $1
 		ORDER BY last_seen_at DESC, first_seen_at DESC
 		`;
 	const [activeRows, masterRows] = await Promise.all([
-		(await getDb()).select<ProfilePhotoHistoryRow[]>(query, [id]),
+		(await getDb()).select<TRow[]>(query, [id]),
 		getMasterDb()
-			.then((mdb) => mdb.select<ProfilePhotoHistoryRow[]>(query, [id]))
-			.catch(() => []),
+			.then((mdb) => mdb.select<TRow[]>(query, [id]))
+			.catch(() => [] as TRow[]),
 	]);
-	const byId = new Map<string, StoredProfilePhotoHistoryEntry>();
+	const byId = new Map<string, TEntry>();
 	for (const r of [...masterRows, ...activeRows]) {
 		const prev = byId.get(r.id);
 		if (!prev) {
-			byId.set(r.id, {
-				id: r.id,
-				profileId: r.profile_id,
-				imageHash: r.image_hash,
-				firstSeenAt: r.first_seen_at,
-				lastSeenAt: r.last_seen_at,
-				sourceProfileId: r.source_profile_id,
-			});
+			byId.set(r.id, mapRow(r));
 		} else {
 			byId.set(r.id, {
 				...prev,
@@ -3444,10 +3525,93 @@ export async function getProfilePhotoHistory(
 	);
 }
 
-export async function getKnownProfileDirectory(): Promise<{
+export async function getProfilePhotoHistory(
+	profileId: string,
+): Promise<StoredProfilePhotoHistoryEntry[]> {
+	return queryMergedProfileHistory<ProfilePhotoHistoryRow, StoredProfilePhotoHistoryEntry>(
+		"profile_photo_history",
+		"image_hash",
+		profileId,
+		(r) => ({
+			id: r.id,
+			profileId: r.profile_id,
+			imageHash: r.image_hash,
+			firstSeenAt: r.first_seen_at,
+			lastSeenAt: r.last_seen_at,
+			sourceProfileId: r.source_profile_id,
+		}),
+	);
+}
+
+export async function getProfileDisplayNameHistory(
+	profileId: string,
+): Promise<StoredProfileDisplayNameHistoryEntry[]> {
+	return queryMergedProfileHistory<
+		ProfileDisplayNameHistoryRow,
+		StoredProfileDisplayNameHistoryEntry
+	>("profile_display_name_history", "display_name", profileId, (r) => ({
+		id: r.id,
+		profileId: r.profile_id,
+		displayName: r.display_name,
+		firstSeenAt: r.first_seen_at,
+		lastSeenAt: r.last_seen_at,
+		sourceProfileId: r.source_profile_id,
+	}));
+}
+
+const DIRECTORY_CACHE_TTL_MS = 15_000;
+type KnownProfileDirectoryResult = {
 	byProfileId: Map<string, KnownProfileDirectoryEntry>;
 	byImageHash: Map<string, KnownProfileDirectoryEntry>;
-}> {
+};
+let directoryCache: {
+	dbName: string;
+	expiresAt: number;
+	value: KnownProfileDirectoryResult;
+} | null = null;
+let directoryInFlight: {
+	dbName: string;
+	promise: Promise<KnownProfileDirectoryResult>;
+} | null = null;
+
+export function invalidateKnownProfileDirectoryCache(): void {
+	directoryCache = null;
+	directoryInFlight = null;
+}
+
+export async function getKnownProfileDirectory(): Promise<KnownProfileDirectoryResult> {
+	const dbNameSnapshot = activeChatDbName;
+	if (
+		directoryCache &&
+		directoryCache.dbName === dbNameSnapshot &&
+		directoryCache.expiresAt > Date.now()
+	) {
+		return directoryCache.value;
+	}
+	if (directoryInFlight && directoryInFlight.dbName === dbNameSnapshot) {
+		return directoryInFlight.promise;
+	}
+
+	const promise = loadKnownProfileDirectoryUncached().then((value) => {
+		if (activeChatDbName === dbNameSnapshot) {
+			directoryCache = {
+				dbName: dbNameSnapshot,
+				expiresAt: Date.now() + DIRECTORY_CACHE_TTL_MS,
+				value,
+			};
+		}
+		return value;
+	}).finally(() => {
+		if (directoryInFlight?.promise === promise) {
+			directoryInFlight = null;
+		}
+	});
+
+	directoryInFlight = { dbName: dbNameSnapshot, promise };
+	return promise;
+}
+
+async function loadKnownProfileDirectoryUncached(): Promise<KnownProfileDirectoryResult> {
 	const knownSql =
 		"SELECT profile_id, display_name, primary_image_hash, is_favorite, source_profile_id, updated_at FROM known_profiles";
 	const convSql =

@@ -48,8 +48,8 @@ export function toStoredView(item: InterestItem): Omit<StoredInterestView, "upda
 	};
 }
 
-function isPlaceholderName(name: string | null, profileId: string): boolean {
-	return !name || !name.trim() || name === `Profile ${profileId}`;
+export function isPlaceholderName(name: string | null | undefined, profileId: string): boolean {
+	return !name || !name.trim() || name.trim() === `Profile ${profileId}`;
 }
 
 function mergeViewItem(
@@ -64,6 +64,10 @@ function mergeViewItem(
 		incoming.displayName,
 		incoming.profileId,
 	);
+	const cachedLooksPlaceholder = isPlaceholderName(
+		cached.displayName,
+		cached.profileId,
+	);
 
 	const isIncomingPreview = incoming.profileId.startsWith(PREVIEW_ID_PREFIX);
 	const isCachedPreview = cached.profileId.startsWith(PREVIEW_ID_PREFIX);
@@ -72,16 +76,26 @@ function mergeViewItem(
 		// Prefer real ID over preview ID
 		profileId: isIncomingPreview && !isCachedPreview ? cached.profileId : incoming.profileId,
 		displayName:
-			incomingLooksPlaceholder && !isPlaceholderName(cached.displayName, cached.profileId)
-				? cached.displayName
-				: incoming.displayName,
+			incomingLooksPlaceholder && !cachedLooksPlaceholder
+				? cached.displayName!.trim()
+				: incomingLooksPlaceholder
+					? null
+					: incoming.displayName!.trim(),
 		imageHash: incoming.imageHash ?? cached.imageHash,
-		timestamp: incoming.timestamp ?? cached.timestamp,
+		timestamp:
+			incoming.timestamp != null && cached.timestamp != null
+				? Math.max(incoming.timestamp, cached.timestamp)
+				: (incoming.timestamp ?? cached.timestamp),
 		tapType: incoming.tapType ?? cached.tapType,
-		viewCount: incoming.viewCount ?? cached.viewCount,
+		viewCount:
+			incoming.viewCount != null && cached.viewCount != null
+				? Math.max(incoming.viewCount, cached.viewCount)
+				: (incoming.viewCount ?? cached.viewCount),
 		canOpenProfile: incoming.canOpenProfile || cached.canOpenProfile,
 		isFromCache: incoming.isFromCache ?? cached.isFromCache,
 		isMutual: incoming.isMutual ?? cached.isMutual,
+		isFavorite: incoming.isFavorite || cached.isFavorite,
+		photoChangeCount: incoming.photoChangeCount ?? cached.photoChangeCount,
 		onlineUntil: incoming.onlineUntil ?? cached.onlineUntil,
 		rightNow: incoming.rightNow ?? cached.rightNow,
 	};
@@ -117,10 +131,14 @@ export function toNumber(value: unknown): number | null {
 	return null;
 }
 
-function getItemDisplayName(entry: Record<string, unknown>): string | null {
-	const value = entry.displayName;
-	if (typeof value === "string" && value.trim().length > 0) {
-		return value;
+function getItemDisplayName(entry: Record<string, unknown>, profileId?: string | null): string | null {
+	for (const value of [entry.displayName, entry.name, entry.senderDisplayName, entry.profileName]) {
+		if (typeof value === "string") {
+			const trimmed = value.trim();
+			if (trimmed.length > 0 && (!profileId || trimmed !== `Profile ${profileId}`)) {
+				return trimmed;
+			}
+		}
 	}
 	return null;
 }
@@ -174,6 +192,7 @@ function getViewProfileId(entry: Record<string, unknown>): string | null {
 	return (
 		toStringId(entry.profileId) ??
 		toStringId(entry.viewerProfileId) ??
+		toStringId(entry.senderId) ??
 		toStringId(entry.id)
 	);
 }
@@ -181,8 +200,9 @@ function getViewProfileId(entry: Record<string, unknown>): string | null {
 function getPreviewSyntheticId(
 	entry: Record<string, unknown>,
 	index: number,
+	resolvedHash?: string | null,
 ): string {
-	const hash = typeof entry.profileImageMediaHash === "string" ? entry.profileImageMediaHash : "nohash";
+	const hash = resolvedHash ?? getItemImageHash(entry) ?? "nohash";
 	if (hash !== "nohash") {
 		// Keep preview IDs stable across refreshes for the same hash.
 		return `${PREVIEW_ID_PREFIX}${hash}`;
@@ -236,27 +256,61 @@ export function normalizeViews(
 	for (const item of previouslyCached) {
 		if (item.imageHash && !item.profileId.startsWith(PREVIEW_ID_PREFIX)) {
 			const existing = hashToProfile.get(item.imageHash);
-			if (!existing || !existing.displayName) {
+			if (!existing || isPlaceholderName(existing.displayName, existing.profileId)) {
 				hashToProfile.set(item.imageHash, {
 					...item,
-					displayName: item.displayName || existing?.displayName || null,
+					displayName:
+						!isPlaceholderName(item.displayName, item.profileId)
+							? item.displayName!.trim()
+							: (existing?.displayName ?? null),
 				});
 			}
 		}
 	}
 
 	const applyKnownProfileFallback = (item: InterestItem): InterestItem => {
-		if (item.profileId.startsWith(PREVIEW_ID_PREFIX)) return item;
-		const known = knownProfileIndex?.get(item.profileId);
-		if (!known) return item;
+		let resolved = item;
+		if (resolved.profileId.startsWith(PREVIEW_ID_PREFIX)) {
+			const previewSuffix = resolved.profileId.slice(PREVIEW_ID_PREFIX.length);
+			const lookupHash =
+				resolved.imageHash ??
+				(!previewSuffix.startsWith("nohash") && validateMediaHash(previewSuffix)
+					? previewSuffix
+					: null);
+			const recovered = lookupHash ? hashToProfile.get(lookupHash) : null;
+			if (!recovered || recovered.profileId.startsWith(PREVIEW_ID_PREFIX)) {
+				return resolved;
+			}
+			const cleanItemName = !isPlaceholderName(resolved.displayName, resolved.profileId)
+				? resolved.displayName!.trim()
+				: null;
+			const cleanRecoveredName = !isPlaceholderName(recovered.displayName, recovered.profileId)
+				? recovered.displayName!.trim()
+				: null;
+			resolved = {
+				...resolved,
+				profileId: recovered.profileId,
+				displayName: cleanItemName ?? cleanRecoveredName,
+				imageHash: resolved.imageHash ?? recovered.imageHash ?? lookupHash,
+				canOpenProfile: true,
+				isFromCache: true,
+				onlineUntil: resolved.onlineUntil ?? recovered.onlineUntil,
+				rightNow: resolved.rightNow ?? recovered.rightNow,
+			};
+		}
+
+		const known = knownProfileIndex?.get(resolved.profileId);
+		if (!known) return resolved;
 		return {
-			...item,
-			displayName: isPlaceholderName(item.displayName, item.profileId)
-				? (known.displayName ?? item.displayName)
-				: item.displayName,
-			imageHash: item.imageHash ?? known.imageHash ?? null,
-			onlineUntil: item.onlineUntil ?? known.onlineUntil,
-			rightNow: item.rightNow ?? known.rightNow,
+			...resolved,
+			displayName: isPlaceholderName(resolved.displayName, resolved.profileId)
+				? (known.displayName && !isPlaceholderName(known.displayName, resolved.profileId)
+						? known.displayName.trim()
+						: null)
+				: resolved.displayName!.trim(),
+			imageHash: resolved.imageHash ?? known.imageHash ?? null,
+			onlineUntil: resolved.onlineUntil ?? known.onlineUntil,
+			rightNow: resolved.rightNow ?? known.rightNow,
 		};
 	};
 
@@ -270,7 +324,7 @@ export function normalizeViews(
 		if (!profileId) return null;
 		return applyKnownProfileFallback({
 			profileId,
-			displayName: getItemDisplayName(obj),
+			displayName: getItemDisplayName(obj, profileId),
 			imageHash: getItemImageHash(obj),
 			timestamp: getItemTimestamp(obj),
 			tapType: null,
@@ -290,14 +344,25 @@ export function normalizeViews(
 		// CHECK: Have we seen this hash before?
 		const recoveredMatch = imageHash ? hashToProfile.get(imageHash) : null;
 
-		const profileId = recoveredMatch ? recoveredMatch.profileId : (getViewProfileId(obj) ?? getPreviewSyntheticId(obj, index));
+		const profileId = recoveredMatch
+			? recoveredMatch.profileId
+			: (getViewProfileId(obj) ?? getPreviewSyntheticId(obj, index, imageHash));
 		const known = !profileId.startsWith(PREVIEW_ID_PREFIX)
 			? knownProfileIndex?.get(profileId)
 			: undefined;
 
+		const recoveredName =
+			recoveredMatch && !isPlaceholderName(recoveredMatch.displayName, recoveredMatch.profileId)
+				? recoveredMatch.displayName!.trim()
+				: null;
+		const knownName =
+			known && !isPlaceholderName(known.displayName, profileId)
+				? known.displayName!.trim()
+				: null;
+
 		return applyKnownProfileFallback({
 			profileId,
-			displayName: recoveredMatch?.displayName || known?.displayName || null,
+			displayName: getItemDisplayName(obj, profileId) ?? recoveredName ?? knownName ?? null,
 			imageHash: imageHash ?? known?.imageHash ?? null,
 			timestamp: getItemTimestamp(obj),
 			tapType: null,
@@ -312,9 +377,10 @@ export function normalizeViews(
 	// 3. Merging
 	const mergedMap = new Map<string, InterestItem>();
 
-	// First, all items from cache (history)
+	// First, all items from cache (history), merging any duplicates resolved from previews
 	for (const item of hydratedCached) {
-		mergedMap.set(item.profileId, item);
+		const existing = mergedMap.get(item.profileId);
+		mergedMap.set(item.profileId, mergeViewItem(existing ?? null, item));
 	}
 
 	// Stale synthetic preview IDs (e.g. from before this hash was resolvable) keyed by
@@ -425,7 +491,35 @@ export function normalizeSentTaps(
 	return Array.from(mergedMap.values()).sort((a, b) => (b.timestamp ?? 0) - (a.timestamp ?? 0));
 }
 
-const PROFILE_LOOKUP_CHUNK_SIZE = 50;
+const PROFILE_LOOKUP_CHUNK_SIZE = 30;
+
+/**
+ * Selects real profile IDs that should be refreshed via `POST /v3/profiles`:
+ * seeded favorites/priority IDs, any entry still missing a display name or photo,
+ * and up to `recentLimit` newest non-preview viewers so name updates and full
+ * `medias` hashes are continuously captured.
+ */
+export function collectRecentViewerRefreshIds(
+	items: InterestItem[],
+	seedIds?: Iterable<string>,
+	recentLimit = PROFILE_LOOKUP_CHUNK_SIZE,
+): Set<string> {
+	const refreshIds = new Set<string>(seedIds);
+	let recentCount = 0;
+	for (const item of items) {
+		if (item.profileId.startsWith(PREVIEW_ID_PREFIX)) continue;
+		if (
+			item.isFavorite ||
+			isPlaceholderName(item.displayName, item.profileId) ||
+			!item.imageHash ||
+			recentCount < recentLimit
+		) {
+			refreshIds.add(item.profileId);
+		}
+		recentCount += 1;
+	}
+	return refreshIds;
+}
 
 /**
  * Resolves display name/photo for sent-tap entries the browse-grid cache
@@ -449,7 +543,7 @@ export async function enrichInterestItemsWithProfiles(
 				.filter(
 					(item) =>
 						!item.profileId.startsWith(PREVIEW_ID_PREFIX) &&
-						(!item.displayName?.trim() ||
+						(isPlaceholderName(item.displayName, item.profileId) ||
 							!item.imageHash ||
 							options?.refreshIds?.has(item.profileId)),
 				)
@@ -502,7 +596,7 @@ export async function enrichInterestItemsWithProfiles(
 						favoriteByProfileId.set(profileId, true);
 					}
 					detailsById.set(profileId, {
-						displayName: getItemDisplayName(obj),
+						displayName: getItemDisplayName(obj, profileId),
 						imageHash: primaryHash,
 						onlineUntil: toNumber(obj.onlineUntil),
 						rightNow: getItemRightNow(obj),
@@ -522,9 +616,15 @@ export async function enrichInterestItemsWithProfiles(
 	const updated = items.map((item) => {
 		const details = detailsById.get(item.profileId);
 		if (!details) return item;
+		const resolvedName =
+			details.displayName && !isPlaceholderName(details.displayName, item.profileId)
+				? details.displayName
+				: isPlaceholderName(item.displayName, item.profileId)
+					? null
+					: item.displayName;
 		return {
 			...item,
-			displayName: details.displayName ?? item.displayName,
+			displayName: resolvedName,
 			imageHash: details.imageHash ?? item.imageHash,
 			onlineUntil: details.onlineUntil ?? item.onlineUntil,
 			rightNow: details.rightNow ?? item.rightNow,

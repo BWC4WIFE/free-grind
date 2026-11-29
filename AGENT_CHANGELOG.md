@@ -90,3 +90,35 @@
 
 [2026-11-25 02:35] - Task: Fix Rust E0382 borrow of moved value pid in global_search_master
 - Modified: `src-tauri/src/commands/backup.rs`
+
+
+[2026-11-30 02:42] - Task: Track Display Name history in DB/backup/search/UI, enable aggressive background Viewed-Me capture, and apply approved TypeScript/DB/WS/REST/cache fixes
+- Modified: `src/services/chatDb.ts`
+- Modified: `src-tauri/src/commands/backup.rs`
+- Modified: `src/pages/app/gridpage/components/ProfileDetailsContent.tsx`
+- Modified: `src/services/interestViewsStore.ts`
+- Modified: `src/components/ChatRealtimeBridge.tsx`
+- Modified: `src/services/viewerChaser.ts`
+- Modified: `src/pages/app/interest/interestUtils.ts`
+- Modified: `src/hooks/queries/useInterestQueries.ts`
+- Modified: `src-tauri/src/lib.rs`
+- Modified: `src/services/tauriWebSocket.ts`
+- Modified: `src/services/chatRealtime.ts`
+- Modified: `src/data/versionAnnouncements.ts`
+- Modified: `src/services/seenStore.ts`
+- Modified: `src/utils/autoblock.ts`
+- Modified: `src/utils/automationRules.ts`
+- Modified: `src/contexts/AuthContext.tsx`
+- Modified: `src/services/avatarStore.ts`
+- Modified: `src/services/mediaStore.ts`
+- Modified: `src-tauri/src/api/rest.rs`
+- Modified: `src/services/api/profileMethods.ts`
+- System: `[Viewed-Me & DB Architect]` - Implemented `profile_display_name_history` and aggressive foreground+background Viewed-Me capture + WebView2/WS keepalive fixes.
+- System: `[Coordinator]` - Fixed TS6133 unused imports, account-switch cache resets, bounded LRU media/avatar caches, `rest.rs` lock/401-refresh handling, `getProfilesByIds` 30-ID chunking, `chatDb` queue drain, directory caching, and avatar snag concurrency throttling.
+
+
+[2026-11-30 03:41] - Task: Bump version to 0.5.9 for release build
+- Modified: `package.json`
+- Modified: `src-tauri/Cargo.toml`
+- Modified: `src-tauri/Cargo.lock`
+- Modified: `src-tauri/tauri.conf.json`

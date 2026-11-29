@@ -116,7 +116,7 @@ impl GrindrClient {
         }
 
         let body_bytes = body.map(serde_json::to_vec).transpose()?;
-        let device = self.device.read().await;
+        let device = self.device.read().await.clone();
 
         let auth_token = self.authorization_header().await;
         let mut response = self
@@ -143,13 +143,11 @@ impl GrindrClient {
             // Check if the token has already been refreshed by someone else since our failed request
             let current_token = self.authorization_header().await;
             if current_token == auth_token {
-                if let Err(e @ AppError::TokenExpired) = Box::pin(self.refresh_token()).await {
-                    return Err(e);
-                }
+                Box::pin(self.refresh_token()).await?;
             }
 
             let new_auth_token = self.authorization_header().await;
-            let device = self.device.read().await;
+            let device = self.device.read().await.clone();
             response = self
                 .build_configured_request(
                     method.clone(),
@@ -241,7 +239,7 @@ impl GrindrClient {
             )
         };
 
-        let device = self.device.read().await;
+        let device = self.device.read().await.clone();
 
         let mut response = self
             .build_configured_request(
@@ -269,13 +267,11 @@ impl GrindrClient {
 
             let current_token = self.authorization_header().await;
             if current_token == auth_token {
-                if let Err(e @ AppError::TokenExpired) = Box::pin(self.refresh_token()).await {
-                    return Err(e);
-                }
+                Box::pin(self.refresh_token()).await?;
             }
 
             let new_auth_token = self.authorization_header().await;
-            let device = self.device.read().await;
+            let device = self.device.read().await.clone();
             response = self
                 .build_configured_request(
                     method.clone(),

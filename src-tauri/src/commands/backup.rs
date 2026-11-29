@@ -274,6 +274,20 @@ const EXPORT_TABLES: &[TableSpec] = &[
         blob_columns: &[],
     },
     TableSpec {
+        name: "profile_display_name_history",
+        primary_key: "id",
+        category: "chat_messages",
+        columns: &[
+            "id",
+            "profile_id",
+            "display_name",
+            "first_seen_at",
+            "last_seen_at",
+            "source_profile_id",
+        ],
+        blob_columns: &[],
+    },
+    TableSpec {
         name: "profile_snapshots",
         primary_key: "profile_id",
         category: "chat_messages",
@@ -663,14 +677,14 @@ fn build_upsert_sql(table: &TableSpec) -> String {
             ("known_profiles", "source_profile_id") => {
                 "source_profile_id = COALESCE(NULLIF(known_profiles.source_profile_id, ''), excluded.source_profile_id)".to_owned()
             }
-            ("profile_photo_history", "first_seen_at") => {
-                "first_seen_at = MIN(profile_photo_history.first_seen_at, excluded.first_seen_at)".to_owned()
+            ("profile_photo_history" | "profile_display_name_history", "first_seen_at") => {
+                format!("first_seen_at = MIN({t}.first_seen_at, excluded.first_seen_at)")
             }
-            ("profile_photo_history", "last_seen_at") => {
-                "last_seen_at = MAX(profile_photo_history.last_seen_at, excluded.last_seen_at)".to_owned()
+            ("profile_photo_history" | "profile_display_name_history", "last_seen_at") => {
+                format!("last_seen_at = MAX({t}.last_seen_at, excluded.last_seen_at)")
             }
-            ("profile_photo_history", "source_profile_id") => {
-                "source_profile_id = COALESCE(NULLIF(profile_photo_history.source_profile_id, ''), excluded.source_profile_id)".to_owned()
+            ("profile_photo_history" | "profile_display_name_history", "source_profile_id") => {
+                format!("source_profile_id = COALESCE(NULLIF({t}.source_profile_id, ''), excluded.source_profile_id)")
             }
             ("conversations", "source_owner_id") | ("messages", "source_owner_id") => {
                 format!("{c} = COALESCE(NULLIF({t}.{c}, ''), excluded.{c})")
@@ -1049,6 +1063,18 @@ fn ensure_optional_directory_tables(conn: &Connection) -> Result<(), AppError> {
             last_seen_at INTEGER NOT NULL,
             source_profile_id TEXT
         );
+        CREATE TABLE IF NOT EXISTS profile_display_name_history (
+            id TEXT PRIMARY KEY,
+            profile_id TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            first_seen_at INTEGER NOT NULL,
+            last_seen_at INTEGER NOT NULL,
+            source_profile_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_profile_display_name_history_profile
+            ON profile_display_name_history(profile_id, last_seen_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_profile_display_name_history_name
+            ON profile_display_name_history(display_name);
         CREATE TABLE IF NOT EXISTS profile_snapshots (
             profile_id TEXT PRIMARY KEY,
             data TEXT NOT NULL,
@@ -1109,6 +1135,12 @@ fn ensure_optional_directory_tables(conn: &Connection) -> Result<(), AppError> {
     add_column_if_missing(conn, "messages", "source_owner_id", "TEXT")?;
     add_column_if_missing(conn, "known_profiles", "source_profile_id", "TEXT")?;
     add_column_if_missing(conn, "profile_photo_history", "source_profile_id", "TEXT")?;
+    add_column_if_missing(
+        conn,
+        "profile_display_name_history",
+        "source_profile_id",
+        "TEXT",
+    )?;
     Ok(())
 }
 
@@ -1116,7 +1148,9 @@ fn stamp_provenance_for_row(table_name: &str, row_map: &mut Map<String, Value>, 
     let source_str = source_owner.to_string();
     let col = match table_name {
         "conversations" | "messages" => "source_owner_id",
-        "known_profiles" | "profile_photo_history" => "source_profile_id",
+        "known_profiles" | "profile_photo_history" | "profile_display_name_history" => {
+            "source_profile_id"
+        }
         _ => return,
     };
     let is_empty = match row_map.get(col) {
@@ -1474,6 +1508,7 @@ fn export_sqlite_db_to_path(
             ("messages", "source_owner_id"),
             ("known_profiles", "source_profile_id"),
             ("profile_photo_history", "source_profile_id"),
+            ("profile_display_name_history", "source_profile_id"),
         ] {
             if table_exists(&snap_conn, tbl)? {
                 add_column_if_missing(&snap_conn, tbl, col, "TEXT")?;
@@ -2687,6 +2722,7 @@ fn sync_master_database_in_dir(dir: &Path) -> Result<ImportOutcome, AppError> {
         "profile_snapshots".to_owned(),
         "known_profiles".to_owned(),
         "profile_photo_history".to_owned(),
+        "profile_display_name_history".to_owned(),
     ];
     let cats: Vec<String> = vec!["chat_messages".to_owned(), "media_albums".to_owned()];
 
@@ -2969,46 +3005,17 @@ pub fn list_account_locations(app: AppHandle) -> Result<Vec<AccountLocationEntry
     list_account_locations_in_dir(&dir)
 }
 
-#[tauri::command]
-pub fn global_search_master(
-    app: AppHandle,
-    query: String,
+fn global_search_db(
+    target_path: &Path,
+    query: &str,
     limit: Option<u32>,
 ) -> Result<Vec<GlobalSearchResultItem>, AppError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
-
-    let master_path = dir.join("master.sqlite3");
-    let target_path = if master_path.is_file() {
-        master_path
-    } else {
-        let mut found: Option<PathBuf> = None;
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() {
-                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                        if name.starts_with("chat-") && name.ends_with(".sqlite3") {
-                            found = Some(p);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        match found {
-            Some(p) => p,
-            None => return Ok(Vec::new()),
-        }
-    };
-
-    let conn = Connection::open_with_flags(&target_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let conn = Connection::open_with_flags(target_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let _ = conn.execute_batch("PRAGMA busy_timeout = 3000;");
     let max_items = limit.unwrap_or(30).clamp(1, 100) as usize;
     let pattern = format!("%{}%", query.trim());
     let mut items: Vec<GlobalSearchResultItem> = Vec::new();
+    let mut seen_profile_ids: HashSet<String> = HashSet::new();
 
     // 1. known_profiles
     if table_exists(&conn, "known_profiles").unwrap_or(false) {
@@ -3021,12 +3028,46 @@ pub fn global_search_master(
                         r.get::<_, Option<String>>(1),
                         r.get::<_, Option<i64>>(2),
                     ) {
+                        seen_profile_ids.insert(pid.clone());
                         items.push(GlobalSearchResultItem {
                             kind: "profile".to_owned(),
                             profile_id: Some(pid.clone()),
                             conversation_id: None,
                             title: name.unwrap_or_else(|| "Unknown Profile".to_owned()),
                             subtitle: Some(format!("Profile ID: {}", pid)),
+                            timestamp: ts,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    // 1b. profile_display_name_history (catch past names after a rename)
+    if items.len() < max_items && table_exists(&conn, "profile_display_name_history").unwrap_or(false)
+    {
+        let sql = "SELECT profile_id, display_name, last_seen_at FROM profile_display_name_history WHERE display_name LIKE ?1 ORDER BY last_seen_at DESC LIMIT ?2";
+        if let Ok(mut stmt) = conn.prepare(sql) {
+            let fetch_limit = max_items as i64;
+            if let Ok(mut rows) = stmt.query(rusqlite::params![pattern, fetch_limit]) {
+                while let Ok(Some(r)) = rows.next() {
+                    if items.len() >= max_items {
+                        break;
+                    }
+                    if let (Ok(pid), Ok(name), Ok(ts)) = (
+                        r.get::<_, String>(0),
+                        r.get::<_, String>(1),
+                        r.get::<_, Option<i64>>(2),
+                    ) {
+                        if !seen_profile_ids.insert(pid.clone()) {
+                            continue;
+                        }
+                        items.push(GlobalSearchResultItem {
+                            kind: "profile".to_owned(),
+                            profile_id: Some(pid.clone()),
+                            conversation_id: None,
+                            title: name,
+                            subtitle: Some(format!("Past name · Profile ID: {}", pid)),
                             timestamp: ts,
                         });
                     }
@@ -3174,6 +3215,44 @@ pub fn global_search_master(
     }
 
     Ok(items)
+}
+
+#[tauri::command]
+pub fn global_search_master(
+    app: AppHandle,
+    query: String,
+    limit: Option<u32>,
+) -> Result<Vec<GlobalSearchResultItem>, AppError> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
+
+    let master_path = dir.join("master.sqlite3");
+    let target_path = if master_path.is_file() {
+        master_path
+    } else {
+        let mut found: Option<PathBuf> = None;
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                        if name.starts_with("chat-") && name.ends_with(".sqlite3") {
+                            found = Some(p);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        match found {
+            Some(p) => p,
+            None => return Ok(Vec::new()),
+        }
+    };
+
+    global_search_db(&target_path, &query, limit)
 }
 
 fn get_cross_account_profile_provenance_in_dir(
@@ -3643,6 +3722,13 @@ mod tests {
                 first_seen_at INTEGER NOT NULL,
                 last_seen_at INTEGER NOT NULL
             );
+            CREATE TABLE profile_display_name_history (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                first_seen_at INTEGER NOT NULL,
+                last_seen_at INTEGER NOT NULL
+            );
             "#,
         )
         .expect("init test schema");
@@ -3933,6 +4019,11 @@ mod tests {
             [],
         )
         .unwrap();
+        src.execute(
+            "INSERT INTO profile_display_name_history (id, profile_id, display_name, first_seen_at, last_seen_at) VALUES ('555:Alex', '555', 'Alex', 500, 1000), ('555:Jordan', '555', 'Jordan', 2000, 2000)",
+            [],
+        )
+        .unwrap();
 
         export_backup_to_path(
             &src_db,
@@ -3952,6 +4043,11 @@ mod tests {
         .unwrap();
         dst.execute(
             "INSERT INTO profile_photo_history (id, profile_id, image_hash, first_seen_at, last_seen_at) VALUES ('555:hash_old', '555', 'hash_old', 800, 1200)",
+            [],
+        )
+        .unwrap();
+        dst.execute(
+            "INSERT INTO profile_display_name_history (id, profile_id, display_name, first_seen_at, last_seen_at) VALUES ('555:Alex', '555', 'Alex', 800, 1200)",
             [],
         )
         .unwrap();
@@ -3987,6 +4083,20 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
+        let (name_first_seen, name_last_seen): (i64, i64) = dst
+            .query_row(
+                "SELECT first_seen_at, last_seen_at FROM profile_display_name_history WHERE id = '555:Alex'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        let name_history_count: i64 = dst
+            .query_row(
+                "SELECT COUNT(*) FROM profile_display_name_history WHERE profile_id = '555'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
 
         assert_eq!(name.as_deref(), Some("Jordan"));
         assert_eq!(hash.as_deref(), Some("hash_new"));
@@ -3994,6 +4104,37 @@ mod tests {
         assert_eq!(first_seen, 500);
         assert_eq!(last_seen, 1200);
         assert_eq!(history_count, 2);
+        assert_eq!(name_first_seen, 500);
+        assert_eq!(name_last_seen, 1200);
+        assert_eq!(name_history_count, 2);
+    }
+
+    #[test]
+    fn global_search_matches_historical_display_names() {
+        let dir = TestDir::new("search-name-history");
+        let db_path = dir.path().join("master.sqlite3");
+        let conn = Connection::open(&db_path).unwrap();
+        ensure_master_schema(&conn).unwrap();
+        conn.execute_batch(
+            r#"
+            INSERT INTO known_profiles (profile_id, display_name, primary_image_hash, is_favorite, updated_at)
+            VALUES ('555', 'Jordan', 'h1', 0, 2000);
+            INSERT INTO profile_display_name_history (id, profile_id, display_name, first_seen_at, last_seen_at)
+            VALUES ('555:AlexOld', '555', 'AlexOld', 500, 1000), ('555:Jordan', '555', 'Jordan', 2000, 2000);
+            "#,
+        )
+        .unwrap();
+        drop(conn);
+
+        let past_hits = global_search_db(&db_path, "AlexOld", Some(10)).unwrap();
+        assert_eq!(past_hits.len(), 1);
+        assert_eq!(past_hits[0].kind, "profile");
+        assert_eq!(past_hits[0].profile_id.as_deref(), Some("555"));
+        assert_eq!(past_hits[0].title, "AlexOld");
+
+        let current_hits = global_search_db(&db_path, "Jordan", Some(10)).unwrap();
+        assert_eq!(current_hits.len(), 1);
+        assert_eq!(current_hits[0].title, "Jordan");
     }
 
     #[test]

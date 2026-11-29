@@ -5,6 +5,7 @@ import {
 	getAllCachedBrowseCardsByImageHash,
 } from "../pages/app/gridpage/cache";
 import {
+	collectRecentViewerRefreshIds,
 	enrichInterestItemsWithProfiles,
 	fromStoredView,
 	normalizeViews,
@@ -22,13 +23,17 @@ type ViewerChaseApi = {
 	getProfilesByIds: (profileIds: (string | number)[]) => Promise<unknown>;
 };
 
-const IDLE_CHASE_INTERVAL_MS = 90_000;
-const MIN_PASS_COOLDOWN_MS = 40_000;
-const EVENT_DEBOUNCE_MS = 3_000;
-const MAX_AVATARS_PER_PASS = 15;
+const IDLE_CHASE_INTERVAL_MS = 20_000;
+const MIN_PASS_COOLDOWN_MS = 8_000;
+const EVENT_DEBOUNCE_MS = 400;
+const INITIAL_CHASE_DELAY_MS = 1_500;
+const MAX_AVATARS_PER_PASS = 30;
+const MAX_LIVE_REFRESH_PROFILES = 50;
 
 let lastChaseAt = 0;
 let activeChasePromise: Promise<number> | null = null;
+let queuedForceChase = false;
+let queuedOnUpdated: (() => void) | undefined;
 
 /**
  * Runs a single background pass to harvest *Viewed Me* entries, resolve
@@ -42,6 +47,12 @@ export async function runViewerChasePass(
 	options?: { force?: boolean; onUpdated?: () => void },
 ): Promise<number> {
 	if (activeChasePromise) {
+		if (options?.force) {
+			queuedForceChase = true;
+			if (options.onUpdated) {
+				queuedOnUpdated = options.onUpdated;
+			}
+		}
 		return activeChasePromise;
 	}
 	const now = Date.now();
@@ -116,14 +127,13 @@ export async function runViewerChasePass(
 				knownProfileMatches,
 			);
 
-			// Refresh both favorite viewers AND any non-preview viewer missing a photo or name
-			const refreshIds = new Set<string>();
-			for (const item of normalizedViews) {
-				if (item.profileId.startsWith("preview:")) continue;
-				if (item.isFavorite || !item.imageHash || !item.displayName) {
-					refreshIds.add(item.profileId);
-				}
-			}
+			// Refresh favorite viewers, viewers missing photo/name, AND the newest non-preview
+			// viewers so display name edits and full medias hashes stay captured.
+			const refreshIds = collectRecentViewerRefreshIds(
+				normalizedViews,
+				undefined,
+				MAX_LIVE_REFRESH_PROFILES,
+			);
 
 			const enriched = await enrichInterestItemsWithProfiles(
 				normalizedViews,
@@ -132,16 +142,19 @@ export async function runViewerChasePass(
 			);
 
 			const knownUpserts: chatDb.KnownProfileUpsertInput[] = [];
-			const hashesToSnag = new Set<string>();
+			const primaryHashesToSnag = new Set<string>();
+			const extraHashesToSnag = new Set<string>();
 
 			for (const item of enriched.items) {
 				if (item.imageHash) {
-					hashesToSnag.add(item.imageHash);
+					primaryHashesToSnag.add(item.imageHash);
 				}
 				if (item.profileId.startsWith("preview:")) continue;
 				const extras = enriched.extraHashesByProfileId.get(item.profileId) ?? [];
 				for (const h of extras) {
-					hashesToSnag.add(h);
+					if (!primaryHashesToSnag.has(h)) {
+						extraHashesToSnag.add(h);
+					}
 				}
 				const dbEntry = dbDirectory.byProfileId.get(item.profileId);
 				knownUpserts.push({
@@ -161,13 +174,24 @@ export async function runViewerChasePass(
 				await chatDb.upsertKnownProfiles(knownUpserts).catch(() => undefined);
 			}
 
-			// Aggressively snag viewer avatars locally (capped per pass to stay polite)
-			let snaggedCount = 0;
-			for (const hash of hashesToSnag) {
-				if (snaggedCount >= MAX_AVATARS_PER_PASS) break;
-				snaggedCount += 1;
-				void fetchAndStoreAvatar(hash).catch(() => undefined);
-			}
+			// Aggressively snag primary viewer avatars first, then extra gallery photos,
+			// bounded to small concurrent batches so large sweeps don't spike memory/network.
+			const hashesToSnag = [...primaryHashesToSnag, ...extraHashesToSnag].slice(
+				0,
+				MAX_AVATARS_PER_PASS,
+			);
+			const AVATAR_SNAG_CONCURRENCY = 4;
+			let nextAvatarIdx = 0;
+			const workers = Array.from(
+				{ length: Math.min(AVATAR_SNAG_CONCURRENCY, hashesToSnag.length) },
+				async () => {
+					while (nextAvatarIdx < hashesToSnag.length) {
+						const hash = hashesToSnag[nextAvatarIdx++];
+						await fetchAndStoreAvatar(hash).catch(() => undefined);
+					}
+				},
+			);
+			void Promise.all(workers);
 
 			await interestViewsStore.upsertMany(
 				enriched.items.map((item) => toStoredView(item)),
@@ -180,6 +204,12 @@ export async function runViewerChasePass(
 			return 0;
 		} finally {
 			activeChasePromise = null;
+			if (queuedForceChase) {
+				const followUpOnUpdated = queuedOnUpdated ?? options?.onUpdated;
+				queuedForceChase = false;
+				queuedOnUpdated = undefined;
+				void runViewerChasePass(api, t, { force: true, onUpdated: followUpOnUpdated });
+			}
 		}
 	})();
 
@@ -187,8 +217,8 @@ export async function runViewerChasePass(
 }
 
 /**
- * Attaches a global `VIEW_RECEIVED_EVENT` listener + idle timer so incoming
- * profile views are chased immediately even when the user is on Grid or Chat.
+ * Attaches a global `VIEW_RECEIVED_EVENT` listener + interval timer so incoming
+ * profile views are chased aggressively both in foreground and background.
  */
 export function startViewerChaser(
 	api: ViewerChaseApi,
@@ -197,18 +227,27 @@ export function startViewerChaser(
 	onUpdated?: () => void,
 ): () => void {
 	let debounceTimer: number | null = null;
+	let scheduledDueAt = 0;
+	let pendingForce = false;
 
 	const scheduleChase = (force: boolean, delayMs: number) => {
+		pendingForce = pendingForce || force;
+		const desiredDueAt = Date.now() + delayMs;
 		if (debounceTimer !== null) {
-			window.clearTimeout(debounceTimer);
-		}
-		debounceTimer = window.setTimeout(() => {
-			debounceTimer = null;
-			if (!isSessionActive()) return;
-			if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+			if (desiredDueAt >= scheduledDueAt) {
 				return;
 			}
-			void runViewerChasePass(api, t, { force, onUpdated });
+			window.clearTimeout(debounceTimer);
+			debounceTimer = null;
+		}
+		scheduledDueAt = desiredDueAt;
+		debounceTimer = window.setTimeout(() => {
+			debounceTimer = null;
+			scheduledDueAt = 0;
+			const shouldForce = pendingForce;
+			pendingForce = false;
+			if (!isSessionActive()) return;
+			void runViewerChasePass(api, t, { force: shouldForce, onUpdated });
 		}, delayMs);
 	};
 
@@ -216,31 +255,39 @@ export function startViewerChaser(
 		scheduleChase(true, EVENT_DEBOUNCE_MS);
 	};
 
-	window.addEventListener(VIEW_RECEIVED_EVENT, onViewReceived);
+	const onForegroundSignal = () => {
+		if (!isSessionActive()) return;
+		scheduleChase(false, 250);
+	};
 
-	// Initial gentle idle pass shortly after launch/login
-	scheduleChase(false, 12_000);
+	const onVisibilityChange = () => {
+		if (typeof document !== "undefined" && document.visibilityState === "visible") {
+			onForegroundSignal();
+		}
+	};
+
+	window.addEventListener(VIEW_RECEIVED_EVENT, onViewReceived);
+	window.addEventListener("focus", onForegroundSignal);
+	window.addEventListener("online", onForegroundSignal);
+	if (typeof document !== "undefined") {
+		document.addEventListener("visibilitychange", onVisibilityChange);
+	}
+
+	// Fast initial pass shortly after launch/login
+	scheduleChase(true, INITIAL_CHASE_DELAY_MS);
 
 	const intervalId = window.setInterval(() => {
 		if (!isSessionActive()) return;
-		if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-			return;
-		}
-		const ric = (window as Window & { requestIdleCallback?: (cb: () => void) => number })
-			.requestIdleCallback;
-		if (typeof ric === "function") {
-			ric(() => {
-				if (isSessionActive()) {
-					void runViewerChasePass(api, t, { force: false, onUpdated });
-				}
-			});
-		} else {
-			void runViewerChasePass(api, t, { force: false, onUpdated });
-		}
+		void runViewerChasePass(api, t, { force: false, onUpdated });
 	}, IDLE_CHASE_INTERVAL_MS);
 
 	return () => {
 		window.removeEventListener(VIEW_RECEIVED_EVENT, onViewReceived);
+		window.removeEventListener("focus", onForegroundSignal);
+		window.removeEventListener("online", onForegroundSignal);
+		if (typeof document !== "undefined") {
+			document.removeEventListener("visibilitychange", onVisibilityChange);
+		}
 		if (debounceTimer !== null) {
 			window.clearTimeout(debounceTimer);
 		}

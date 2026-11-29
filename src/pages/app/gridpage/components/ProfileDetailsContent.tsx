@@ -261,6 +261,9 @@ export function ProfileDetailsContent({
 	const renderPhotoCreatedBadge = (_hash: string) => null;
 
 	const [photoHistory, setPhotoHistory] = useState<chatDb.StoredProfilePhotoHistoryEntry[]>([]);
+	const [displayNameHistory, setDisplayNameHistory] = useState<
+		chatDb.StoredProfileDisplayNameHistoryEntry[]
+	>([]);
 	const [historyViewerIndex, setHistoryViewerIndex] = useState<number | null>(null);
 	const prevProfileFavoriteRef = useRef<{ id: string; isFav: boolean | undefined } | null>(null);
 
@@ -293,9 +296,13 @@ export function ProfileDetailsContent({
 				for (const hash of favoriteHashesToCache) {
 					void fetchAndStoreAvatar(hash, getProfileImageUrl(hash, "1024x1024"));
 				}
-				const history = await chatDb.getProfilePhotoHistory(id);
+				const [history, nameHistory] = await Promise.all([
+					chatDb.getProfilePhotoHistory(id),
+					chatDb.getProfileDisplayNameHistory(id),
+				]);
 				if (!cancelled) {
 					setPhotoHistory(history);
+					setDisplayNameHistory(nameHistory);
 					if (isFav) {
 						for (const item of history) {
 							void fetchAndStoreAvatar(item.imageHash, getProfileImageUrl(item.imageHash, "1024x1024"));
@@ -303,7 +310,10 @@ export function ProfileDetailsContent({
 					}
 				}
 			} catch {
-				if (!cancelled) setPhotoHistory([]);
+				if (!cancelled) {
+					setPhotoHistory([]);
+					setDisplayNameHistory([]);
+				}
 			}
 		};
 
@@ -1010,6 +1020,36 @@ export function ProfileDetailsContent({
 				</div>
 				)}
 			</div>
+			)}
+
+			{displayNameHistory.length > 1 && (
+				<div className="px-3">
+					<p className="mb-2 text-xs font-semibold uppercase tracking-[0.1em] text-[var(--text-muted)]">
+						{t("profile_details.display_name_history", {
+							defaultValue: "Display Name History ({{count}})",
+							count: displayNameHistory.length,
+						})}
+					</p>
+					<div className="flex flex-wrap gap-2">
+						{displayNameHistory.map((entry, idx) => (
+							<span
+								key={entry.id}
+								className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1 text-xs text-[var(--text)]"
+							>
+								<span className="font-medium">{entry.displayName}</span>
+								{idx === 0 && (
+									<span className="rounded bg-[var(--accent)]/15 px-1 py-0.5 text-[9px] font-semibold text-[var(--accent)]">
+										{t("profile_details.name_current", { defaultValue: "Latest" })}
+									</span>
+								)}
+								<span className="text-[10px] text-[var(--text-muted)]">
+									{formatRelativeTime(entry.lastSeenAt) ||
+										new Date(entry.lastSeenAt).toLocaleDateString()}
+								</span>
+							</span>
+						))}
+					</div>
+				</div>
 			)}
 
 			{(activeProfile.isFavorite || photoHistory.length > 1) && photoHistory.length > 0 && (

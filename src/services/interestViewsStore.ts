@@ -59,6 +59,46 @@ function openDatabase(): Promise<IDBDatabase | null> {
 	});
 }
 
+const PREVIEW_ID_PREFIX = "preview:";
+
+function hasRealDisplayName(name: string | null | undefined, profileId: string): name is string {
+	if (typeof name !== "string") return false;
+	const trimmed = name.trim();
+	return trimmed.length > 0 && trimmed !== `Profile ${profileId}`;
+}
+
+function mergeStoredView(
+	existing: StoredInterestView | undefined,
+	incoming: Omit<StoredInterestView, "updatedAt">,
+	now: number,
+): StoredInterestView {
+	const incomingName = hasRealDisplayName(incoming.displayName, incoming.profileId)
+		? incoming.displayName.trim()
+		: null;
+	const existingName =
+		existing && hasRealDisplayName(existing.displayName, existing.profileId)
+			? existing.displayName.trim()
+			: null;
+	const imageHash = incoming.imageHash ?? existing?.imageHash ?? null;
+	const timestamp =
+		incoming.timestamp != null && existing?.timestamp != null
+			? Math.max(incoming.timestamp, existing.timestamp)
+			: (incoming.timestamp ?? existing?.timestamp ?? null);
+	const viewCount =
+		incoming.viewCount != null && existing?.viewCount != null
+			? Math.max(incoming.viewCount, existing.viewCount)
+			: (incoming.viewCount ?? existing?.viewCount ?? null);
+
+	return {
+		profileId: incoming.profileId,
+		displayName: incomingName ?? existingName ?? "",
+		imageHash,
+		timestamp,
+		viewCount,
+		updatedAt: now,
+	};
+}
+
 export const interestViewsStore = {
 	async getAll(): Promise<StoredInterestView[]> {
 		const db = await openDatabase();
@@ -111,8 +151,38 @@ export const interestViewsStore = {
 			const store = tx.objectStore(STORE_NAME);
 			const now = Date.now();
 
+			const realHashesInBatch = new Set<string>();
+			const previewRows: Omit<StoredInterestView, "updatedAt">[] = [];
+			const realRows: Omit<StoredInterestView, "updatedAt">[] = [];
+
 			for (const row of rows) {
-				store.put({ ...row, updatedAt: now });
+				if (row.profileId.startsWith(PREVIEW_ID_PREFIX)) {
+					previewRows.push(row);
+				} else {
+					if (row.imageHash) {
+						realHashesInBatch.add(row.imageHash);
+					}
+					realRows.push(row);
+				}
+			}
+
+			// Process previews first (skipping any already superseded in this batch),
+			// then real profileIds so real entries always win and prune preview:<hash> stubs.
+			const orderedRows = [
+				...previewRows.filter((row) => !row.imageHash || !realHashesInBatch.has(row.imageHash)),
+				...realRows,
+			];
+
+			for (const row of orderedRows) {
+				const getReq = store.get(row.profileId);
+				getReq.onsuccess = () => {
+					const existing = getReq.result as StoredInterestView | undefined;
+					const merged = mergeStoredView(existing, row, now);
+					store.put(merged);
+					if (!merged.profileId.startsWith(PREVIEW_ID_PREFIX) && merged.imageHash) {
+						store.delete(`${PREVIEW_ID_PREFIX}${merged.imageHash}`);
+					}
+				};
 			}
 
 			// IMPORTANT: Only close and resolve once the transaction has completed!

@@ -17,14 +17,14 @@ import {
 	type SavedAccountMeta,
 } from "./auth-context";
 import { appLog } from "../utils/logger";
-import { setActiveChatDbUser, migrateLegacySettingsIfNeeded } from "../services/chatDb";
+import { setActiveChatDbUser, migrateLegacySettingsIfNeeded, invalidateKnownProfileDirectoryCache } from "../services/chatDb";
 import { syncMasterDatabase } from "../services/backupRestore";
 import { setActiveInterestStoreUser } from "../services/interestViewsStore";
 import { clearAllCaches } from "../pages/app/gridpage/cache";
-import { loadAutomationCache } from "../utils/autoblock";
-import { loadAutomationRulesCache } from "../utils/automationRules";
+import { loadAutomationCache, resetAutomationCache } from "../utils/autoblock";
+import { loadAutomationRulesCache, resetAutomationRulesCache } from "../utils/automationRules";
 import { loadPrivacyCache, resetPrivacyCache } from "../utils/privacy";
-import { loadSeenCache } from "../services/seenStore";
+import { loadSeenCache, resetSeenCache } from "../services/seenStore";
 import { runInboxSync } from "../services/inboxSync";
 import { runTapsAutomationSync } from "../services/tapsSync";
 import { syncSavedPhrasesFromServer } from "../services/savedPhrases";
@@ -371,6 +371,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			queryClient.clear();
 		}
 		resetPrivacyCache();
+		resetSeenCache();
+		resetAutomationCache();
+		resetAutomationRulesCache();
 
 		dispatch({ type: "SET_SETTINGS_READY", payload: false });
 		setActiveInterestStoreUser(state.userId);
@@ -427,9 +430,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			]);
 			if (state.userId != null && !hasSyncedMasterDbThisLaunch) {
 				hasSyncedMasterDbThisLaunch = true;
-				void syncMasterDatabase().catch((err) =>
-					appLog.warn("[master-db] initial sync failed", err),
-				);
+				void syncMasterDatabase()
+					.then(() => {
+						invalidateKnownProfileDirectoryCache();
+					})
+					.catch((err) =>
+						appLog.warn("[master-db] initial sync failed", err),
+					);
 			}
 			dispatch({ type: "SET_SETTINGS_READY", payload: true });
 		})();

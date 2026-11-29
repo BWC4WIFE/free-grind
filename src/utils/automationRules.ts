@@ -174,6 +174,13 @@ let lastTapSentCache: Map<string, number> = new Map();
 // it, and would otherwise race it on a fresh launch or account switch.
 let rulesCacheReady = false;
 
+export function resetAutomationRulesCache(): void {
+	rulesCache = [];
+	seenSendersCache = new Set();
+	lastTapSentCache = new Map();
+	rulesCacheReady = false;
+}
+
 export async function loadAutomationRulesCache(): Promise<void> {
 	rulesCacheReady = false;
 	try {

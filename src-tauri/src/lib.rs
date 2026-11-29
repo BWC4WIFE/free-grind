@@ -21,6 +21,24 @@ pub fn run() {
     #[cfg(target_os = "windows")]
     {
         windows_instance::WindowsInstance::init();
+        // Prevent WebView2 from throttling background JS timers when the window
+        // is minimized or occluded so viewer capture and keep-online tasks run.
+        let required_args = [
+            "--disable-background-timer-throttling",
+            "--disable-renderer-backgrounding",
+            "--disable-backgrounding-occluded-windows",
+        ];
+        let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+        let mut combined = existing.trim().to_owned();
+        for flag in required_args {
+            if !combined.split_whitespace().any(|tok| tok == flag) {
+                if !combined.is_empty() {
+                    combined.push(' ');
+                }
+                combined.push_str(flag);
+            }
+        }
+        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", combined);
     }
 
     // Keyring initialization should not block app startup.

@@ -700,15 +700,42 @@ export function createProfileMethods(fetchRest: RestFetcher, t: (key: string, op
 		 * payload.
 		 */
 		async getProfilesByIds(profileIds: (number | string)[]): Promise<unknown> {
-			const targetProfileIds = profileIds
-				.map((id) => Number(id))
-				.filter((id) => !Number.isNaN(id));
-			const response = await fetchRest("/v3/profiles", {
-				method: "POST",
-				body: { targetProfileIds },
-			});
-			await assertSuccess(response, t("api.errors.load_profile"));
-			return parseJsonSafe(response);
+			const targetProfileIds = Array.from(
+				new Set(
+					profileIds
+						.map((id) => Number(id))
+						.filter((id) => Number.isFinite(id)),
+				),
+			);
+			if (targetProfileIds.length === 0) {
+				return { profiles: [] };
+			}
+			if (targetProfileIds.length <= GET_PROFILES_CHUNK_IDS) {
+				const response = await fetchRest("/v3/profiles", {
+					method: "POST",
+					body: { targetProfileIds },
+				});
+				await assertSuccess(response, t("api.errors.load_profile"));
+				return parseJsonSafe(response);
+			}
+			const profiles: unknown[] = [];
+			for (let i = 0; i < targetProfileIds.length; i += GET_PROFILES_CHUNK_IDS) {
+				const chunk = targetProfileIds.slice(i, i + GET_PROFILES_CHUNK_IDS);
+				const response = await fetchRest("/v3/profiles", {
+					method: "POST",
+					body: { targetProfileIds: chunk },
+				});
+				await assertSuccess(response, t("api.errors.load_profile"));
+				const payload = await parseJsonSafe(response);
+				if (
+					payload &&
+					typeof payload === "object" &&
+					Array.isArray((payload as { profiles?: unknown }).profiles)
+				) {
+					profiles.push(...(payload as { profiles: unknown[] }).profiles);
+				}
+			}
+			return { profiles };
 		},
 
 		async getVisitingMode(): Promise<VisitingMode> {

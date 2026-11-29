@@ -21,12 +21,21 @@ import { getThumbImageUrl, validateMediaHash } from "../utils/media";
 import { appLog } from "../utils/logger";
 import { limitChatDbBlobRead } from "../utils/chatDbBlobLimiter";
 
+const MAX_AVATAR_MEMORY_ENTRIES = 500;
 const inFlight = new Map<string, Promise<void>>();
 const memoryCache = new Map<string, string>();
 const cacheListeners = new Set<() => void>();
 
 function setCachedAvatarUri(mediaHash: string, uri: string): void {
+	if (memoryCache.has(mediaHash)) {
+		memoryCache.delete(mediaHash);
+	}
 	memoryCache.set(mediaHash, uri);
+	while (memoryCache.size > MAX_AVATAR_MEMORY_ENTRIES) {
+		const oldestKey = memoryCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		memoryCache.delete(oldestKey);
+	}
 	for (const listener of cacheListeners) {
 		listener();
 	}
