@@ -131,3 +131,23 @@
 - Modified: `src/services/hotswap.ts`
 - Modified: `src/services/runtimeContext.ts`
 - Modified: `src/main.tsx`
+
+
+[2026-12-08 16:12] - Task: Implement Google OAuth login across Desktop, Android, and iOS
+- Modified: `src-tauri/src/api/auth.rs`
+- Modified: `src-tauri/src/lib.rs`
+- Modified: `src-tauri/gen/android/app/src/main/AndroidManifest.xml`
+- Modified: `src-tauri/gen/android/app/src/main/java/dev/estopia/free_grind/MainActivity.kt`
+- Modified: `src-tauri/ios-keyboard-fix/ios/Sources/KeyboardFixPlugin.swift`
+- Modified: `src-tauri/Info.plist`
+- Modified: `src-tauri/gen/apple/project.yml`
+- Modified: `src/types/api.ts`
+- Modified: `src/contexts/auth-context.ts`
+- Modified: `src/contexts/AuthContext.tsx`
+- Modified: `src/pages/auth/SignInPage.tsx`
+- Modified: `public/locales/en/translation.json`
+- Modified: `.github/workflows/build-fork.yml`
+- Modified: `.github/workflows/Build-iOS.yml`
+- Modified: `.github/workflows/build-artifacts.yml`
+- Modified: `.github/workflows/WinDoze.yml`
+- Modified: `.github/workflows/release-main.yml`

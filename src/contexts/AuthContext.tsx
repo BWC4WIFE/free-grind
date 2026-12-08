@@ -205,40 +205,105 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		}
 	};
 
-	const waitForNativeFacebookToken = () =>
-		new Promise<string>((resolve, reject) => {
+	const waitForNativeOAuthEvent = <TDetail, TResult>(
+		eventName: string,
+		timeoutMessage: string,
+		parseDetail: (detail: TDetail | undefined) => TResult,
+	) =>
+		new Promise<TResult>((resolve, reject) => {
 			let settled = false;
 			const cleanup = () => {
-				window.removeEventListener("fg:facebook-oauth", onResult as EventListener);
+				window.removeEventListener(eventName, onResult as EventListener);
 				window.clearTimeout(timeoutId);
 			};
 			const onResult = (event: Event) => {
 				if (settled) return;
 				settled = true;
 				cleanup();
-				const detail = (event as CustomEvent<{ token?: string; error?: string }>).detail;
-				if (detail?.token) {
-					resolve(detail.token);
-					return;
+				try {
+					resolve(parseDetail((event as CustomEvent<TDetail>).detail));
+				} catch (err) {
+					reject(err instanceof Error ? err : new Error(String(err)));
 				}
-				reject(new Error(detail?.error || "Facebook login cancelled"));
 			};
 			const timeoutId = window.setTimeout(() => {
 				if (settled) return;
 				settled = true;
 				cleanup();
-				reject(new Error("Facebook login timed out"));
+				reject(new Error(timeoutMessage));
 			}, 180_000);
 
-			window.addEventListener("fg:facebook-oauth", onResult as EventListener);
+			window.addEventListener(eventName, onResult as EventListener);
 		});
 
-	const loginWithFacebook = async () => {
+	const waitForNativeFacebookToken = () =>
+		waitForNativeOAuthEvent<{ token?: string; error?: string }, string>(
+			"fg:facebook-oauth",
+			"Facebook login timed out",
+			(detail) => {
+				if (detail?.token) {
+					return detail.token;
+				}
+				throw new Error(detail?.error || "Facebook login cancelled");
+			},
+		);
+
+	const waitForNativeGoogleCode = (expectedState: string) =>
+		waitForNativeOAuthEvent<{ code?: string; state?: string; error?: string }, string>(
+			"fg:google-oauth",
+			"Google login timed out",
+			(detail) => {
+				if (detail?.error) {
+					throw new Error(detail.error);
+				}
+				if (detail?.state !== expectedState) {
+					throw new Error("Google login state mismatch");
+				}
+				if (detail?.code) {
+					return detail.code;
+				}
+				throw new Error("Google login cancelled");
+			},
+		);
+
+	const completeThirdPartyLogin = async (
+		providerLabel: string,
+		logPrefix: string,
+		run: () => Promise<{ profileId: number }>,
+	) => {
 		try {
-			appLog.info("[Auth] loginWithFacebook: attempting Facebook login");
+			appLog.info(`[Auth] ${logPrefix}: attempting ${providerLabel} login`);
 			dispatch({ type: "SET_LOADING", payload: true });
 			dispatch({ type: "SET_ERROR", payload: null });
 
+			const result = await run();
+
+			appLog.info(`[Auth] ${logPrefix}: succeeded`);
+			dispatch({ type: "SET_USER", payload: parseProfileIdNumber(result.profileId) });
+			void refreshSavedAccounts();
+			toast.success(`${providerLabel} login successful`);
+		} catch (error) {
+			const appError = asAppError(error);
+			const fallbackMessage =
+				error instanceof Error && error.message
+					? error.message
+					: `${providerLabel} login failed`;
+			const message = describeLoginError(
+				appError,
+				fallbackMessage,
+				`${providerLabel} login could not be completed. Please try again.`,
+			);
+			appLog.error(`[Auth] ${logPrefix} failed`, { kind: appError?.kind, message });
+			dispatch({ type: "SET_ERROR", payload: message });
+			toast.error(message);
+			throw error;
+		} finally {
+			dispatch({ type: "SET_LOADING", payload: false });
+		}
+	};
+
+	const loginWithFacebook = () =>
+		completeThirdPartyLogin("Facebook", "loginWithFacebook", async () => {
 			const nativeWindow = window as Window & {
 				FreeGrindBridge?: { startFacebookOAuth?: () => void };
 				webkit?: {
@@ -248,45 +313,75 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 				};
 			};
 
-			let result: { profileId: number };
 			if (typeof nativeWindow.FreeGrindBridge?.startFacebookOAuth === "function") {
 				const tokenPromise = waitForNativeFacebookToken();
 				nativeWindow.FreeGrindBridge.startFacebookOAuth();
 				const token = await tokenPromise;
-				result = await callMethod("login_with_facebook", { token });
-			} else if (
+				return callMethod("login_with_facebook", { token });
+			}
+
+			if (
 				typeof nativeWindow.webkit?.messageHandlers?.freeGrindFacebookOAuth?.postMessage ===
 				"function"
 			) {
 				const tokenPromise = waitForNativeFacebookToken();
 				nativeWindow.webkit.messageHandlers.freeGrindFacebookOAuth.postMessage("start");
 				const token = await tokenPromise;
-				result = await callMethod("login_with_facebook", { token });
-			} else {
-				result = await callMethod("start_facebook_oauth_flow");
+				return callMethod("login_with_facebook", { token });
 			}
 
-			appLog.info("[Auth] loginWithFacebook: succeeded");
-			dispatch({ type: "SET_USER", payload: parseProfileIdNumber(result.profileId) });
-			void refreshSavedAccounts();
-			toast.success("Facebook login successful");
-		} catch (error) {
-			const appError = asAppError(error);
-			const fallbackMessage =
-				error instanceof Error && error.message ? error.message : "Facebook login failed";
-			const message = describeLoginError(
-				appError,
-				fallbackMessage,
-				"Facebook login could not be completed. Please try again.",
-			);
-			appLog.error("[Auth] loginWithFacebook failed", { kind: appError?.kind, message });
-			dispatch({ type: "SET_ERROR", payload: message });
-			toast.error(message);
-			throw error;
-		} finally {
-			dispatch({ type: "SET_LOADING", payload: false });
-		}
-	};
+			return callMethod("start_facebook_oauth_flow");
+		});
+
+	const loginWithGoogle = () =>
+		completeThirdPartyLogin("Google", "loginWithGoogle", async () => {
+			const nativeWindow = window as Window & {
+				FreeGrindBridge?: { startGoogleOAuth?: (url: string) => void };
+				webkit?: {
+					messageHandlers?: {
+						freeGrindGoogleOAuth?: { postMessage: (body: unknown) => void };
+					};
+				};
+			};
+
+			if (typeof nativeWindow.FreeGrindBridge?.startGoogleOAuth === "function") {
+				const prepared = await callMethod("prepare_google_oauth_flow", {
+					platform: "android",
+				});
+				const codePromise = waitForNativeGoogleCode(prepared.state);
+				nativeWindow.FreeGrindBridge.startGoogleOAuth(prepared.url);
+				const code = await codePromise;
+				return callMethod("login_with_google", {
+					platform: "android",
+					code,
+					codeVerifier: prepared.codeVerifier,
+					redirectUri: prepared.redirectUri,
+				});
+			}
+
+			if (
+				typeof nativeWindow.webkit?.messageHandlers?.freeGrindGoogleOAuth?.postMessage ===
+				"function"
+			) {
+				const prepared = await callMethod("prepare_google_oauth_flow", {
+					platform: "ios",
+				});
+				const codePromise = waitForNativeGoogleCode(prepared.state);
+				nativeWindow.webkit.messageHandlers.freeGrindGoogleOAuth.postMessage({
+					url: prepared.url,
+					callbackScheme: prepared.callbackScheme,
+				});
+				const code = await codePromise;
+				return callMethod("login_with_google", {
+					platform: "ios",
+					code,
+					codeVerifier: prepared.codeVerifier,
+					redirectUri: prepared.redirectUri,
+				});
+			}
+
+			return callMethod("start_google_oauth_flow");
+		});
 
 	const logout = async () => {
 		try {
@@ -595,6 +690,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		login,
 		loginWithJwt,
 		loginWithFacebook,
+		loginWithGoogle,
 		logout,
 		checkAuth,
 		savedAccounts,

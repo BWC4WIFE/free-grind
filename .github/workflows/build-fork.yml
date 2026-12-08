@@ -35,6 +35,9 @@ jobs:
   build-windows:
     if: ${{ inputs.build_windows != false }}
     runs-on: windows-latest
+    env:
+      GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID || vars.GOOGLE_DESKTOP_CLIENT_ID }}
+      GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET || vars.GOOGLE_DESKTOP_CLIENT_SECRET }}
     steps:
       - uses: actions/checkout@v4
 
@@ -75,6 +78,8 @@ jobs:
   build-android:
     if: ${{ inputs.build_android != false }}
     runs-on: ubuntu-latest
+    env:
+      GOOGLE_ANDROID_CLIENT_ID: ${{ secrets.GOOGLE_ANDROID_CLIENT_ID || vars.GOOGLE_ANDROID_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v4
 
@@ -174,6 +179,7 @@ jobs:
       - build-android
     if: ${{ always() && inputs.build_ios != false && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped') && (needs.build-android.result == 'success' || needs.build-android.result == 'skipped') }}
     uses: ./.github/workflows/Build-iOS.yml
+    secrets: inherit
 
   publish-release:
     needs:

@@ -65,6 +65,8 @@ class KeyboardFixPlugin: Plugin, WKScriptMessageHandler, ASWebAuthenticationPres
         patchedWebView = webview
         webview.configuration.userContentController.removeScriptMessageHandler(forName: "freeGrindFacebookOAuth")
         webview.configuration.userContentController.add(self, name: "freeGrindFacebookOAuth")
+        webview.configuration.userContentController.removeScriptMessageHandler(forName: "freeGrindGoogleOAuth")
+        webview.configuration.userContentController.add(self, name: "freeGrindGoogleOAuth")
 
         keyboardObserver = NotificationCenter.default.addObserver(
             forName: UIResponder.keyboardWillShowNotification,
@@ -87,9 +89,99 @@ class KeyboardFixPlugin: Plugin, WKScriptMessageHandler, ASWebAuthenticationPres
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard message.name == "freeGrindFacebookOAuth" else { return }
-        DispatchQueue.main.async { [weak self] in
-            self?.startFacebookOAuth()
+        if message.name == "freeGrindFacebookOAuth" {
+            DispatchQueue.main.async { [weak self] in
+                self?.startFacebookOAuth()
+            }
+            return
+        }
+
+        if message.name == "freeGrindGoogleOAuth" {
+            guard let body = message.body as? [String: Any],
+                  let urlString = body["url"] as? String,
+                  let callbackScheme = body["callbackScheme"] as? String,
+                  !urlString.isEmpty,
+                  !callbackScheme.isEmpty
+            else {
+                DispatchQueue.main.async { [weak self] in
+                    self?.dispatchGoogleOAuthResult(
+                        code: nil,
+                        state: nil,
+                        error: "Invalid Google OAuth request"
+                    )
+                }
+                return
+            }
+            DispatchQueue.main.async { [weak self] in
+                self?.startGoogleOAuth(urlString: urlString, callbackScheme: callbackScheme)
+            }
+        }
+    }
+
+    private func startGoogleOAuth(urlString: String, callbackScheme: String) {
+        authSession?.cancel()
+        authSession = nil
+
+        guard let url = URL(string: urlString) else {
+            dispatchGoogleOAuthResult(code: nil, state: nil, error: "Invalid Google OAuth URL")
+            return
+        }
+
+        let session = ASWebAuthenticationSession(
+            url: url,
+            callbackURLScheme: callbackScheme
+        ) { [weak self] callbackURL, error in
+            DispatchQueue.main.async {
+                self?.authSession = nil
+                if let callbackURL = callbackURL {
+                    let state = self?.extractParam(from: callbackURL, key: "state")
+                    if let code = self?.extractParam(from: callbackURL, key: "code") {
+                        self?.dispatchGoogleOAuthResult(code: code, state: state, error: nil)
+                        return
+                    }
+                    if let err = self?.extractParam(from: callbackURL, key: "error_description")
+                        ?? self?.extractParam(from: callbackURL, key: "error")
+                    {
+                        self?.dispatchGoogleOAuthResult(code: nil, state: state, error: err)
+                        return
+                    }
+                    self?.dispatchGoogleOAuthResult(
+                        code: nil,
+                        state: state,
+                        error: "Missing authorization code in Google callback"
+                    )
+                    return
+                }
+
+                let nsError = error as NSError?
+                if nsError?.domain == ASWebAuthenticationSessionErrorDomain,
+                   nsError?.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
+                {
+                    self?.dispatchGoogleOAuthResult(
+                        code: nil,
+                        state: nil,
+                        error: "Google login cancelled"
+                    )
+                } else {
+                    self?.dispatchGoogleOAuthResult(
+                        code: nil,
+                        state: nil,
+                        error: error?.localizedDescription ?? "Google login failed"
+                    )
+                }
+            }
+        }
+        session.presentationContextProvider = self
+        session.prefersEphemeralWebBrowserSession = false
+        authSession = session
+
+        if !session.start() {
+            authSession = nil
+            dispatchGoogleOAuthResult(
+                code: nil,
+                state: nil,
+                error: "Failed to start Google login session"
+            )
         }
     }
 
@@ -178,10 +270,22 @@ class KeyboardFixPlugin: Plugin, WKScriptMessageHandler, ASWebAuthenticationPres
         var payload: [String: String] = [:]
         if let token = token { payload["token"] = token }
         if let error = error { payload["error"] = error }
+        dispatchOAuthEvent(name: "fg:facebook-oauth", payload: payload)
+    }
+
+    private func dispatchGoogleOAuthResult(code: String?, state: String?, error: String?) {
+        var payload: [String: String] = [:]
+        if let code = code { payload["code"] = code }
+        if let state = state { payload["state"] = state }
+        if let error = error { payload["error"] = error }
+        dispatchOAuthEvent(name: "fg:google-oauth", payload: payload)
+    }
+
+    private func dispatchOAuthEvent(name: String, payload: [String: String]) {
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8)
         else { return }
-        let js = "window.dispatchEvent(new CustomEvent('fg:facebook-oauth', { detail: \(json) }));"
+        let js = "window.dispatchEvent(new CustomEvent('\(name)', { detail: \(json) }));"
         patchedWebView?.evaluateJavaScript(js, completionHandler: nil)
     }
 

@@ -76,6 +76,12 @@
                     android:scheme="fb1273378622718674"
                     android:host="authorize" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.googleusercontent.apps.993086076922-r0bff77hcghf7c1n88pc5o9v24g19ga1" />
+            </intent-filter>
         </activity-alias>
 
         <activity-alias
@@ -97,6 +103,12 @@
                 <data
                     android:scheme="fb1273378622718674"
                     android:host="authorize" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.googleusercontent.apps.993086076922-r0bff77hcghf7c1n88pc5o9v24g19ga1" />
             </intent-filter>
         </activity-alias>
 
@@ -120,6 +132,12 @@
                     android:scheme="fb1273378622718674"
                     android:host="authorize" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.googleusercontent.apps.993086076922-r0bff77hcghf7c1n88pc5o9v24g19ga1" />
+            </intent-filter>
         </activity-alias>
 
         <activity-alias
@@ -141,6 +159,12 @@
                 <data
                     android:scheme="fb1273378622718674"
                     android:host="authorize" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="com.googleusercontent.apps.993086076922-r0bff77hcghf7c1n88pc5o9v24g19ga1" />
             </intent-filter>
         </activity-alias>
 

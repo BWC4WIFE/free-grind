@@ -994,6 +994,7 @@
       "signing_in": "Signing in...",
       "submit": "Sign In",
       "continue_with_facebook": "Continue with Facebook",
+      "continue_with_google": "Continue with Google",
       "add_profile_title": "Add Profile",
       "add_profile_subtitle": "Sign in with the account you want to add."
     },

@@ -53,6 +53,7 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLSchemes:
               - fb1273378622718674
+              - com.googleusercontent.apps.993086076922-hrib1qrt5qq54kuoeppb0o3207slst4t
         # App disguise (stealth mode, mirrors the Android activity-alias
         # feature): alternate icon sets the JS side can switch to at runtime
         # via UIApplication.setAlternateIconName (see ios-app-disguise
