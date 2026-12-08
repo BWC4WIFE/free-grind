@@ -426,17 +426,19 @@ async fn exchange_google_auth_code(
     code_verifier: &str,
     redirect_uri: &str,
 ) -> Result<String, AppError> {
-    let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-    serializer
-        .append_pair("client_id", client_id)
-        .append_pair("code", code)
-        .append_pair("code_verifier", code_verifier)
-        .append_pair("grant_type", "authorization_code")
-        .append_pair("redirect_uri", redirect_uri);
-    if let Some(secret) = client_secret {
-        serializer.append_pair("client_secret", secret);
-    }
-    let form_body = serializer.finish();
+    let form_body = {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        serializer
+            .append_pair("client_id", client_id)
+            .append_pair("code", code)
+            .append_pair("code_verifier", code_verifier)
+            .append_pair("grant_type", "authorization_code")
+            .append_pair("redirect_uri", redirect_uri);
+        if let Some(secret) = client_secret {
+            serializer.append_pair("client_secret", secret);
+        }
+        serializer.finish()
+    };
 
     let response = wreq::Client::new()
         .post(GOOGLE_OAUTH_TOKEN_URL)
