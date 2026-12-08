@@ -237,15 +237,8 @@ pub fn run() {
     #[cfg(mobile)]
     {
         let context = tauri::generate_context!();
-        let (hotswap, context) = match tauri_plugin_hotswap::init(context) {
-            Ok((h, c)) => (h, c),
-            Err(e) => {
-                panic!("failed to initialize hotswap plugin: {}", e);
-            }
-        };
 
         let builder = tauri::Builder::default()
-            .plugin(hotswap)
             .plugin(tauri_plugin_notification::init())
             .plugin(tauri_plugin_os::init())
             .plugin(tauri_plugin_geolocation::init())

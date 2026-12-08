@@ -1,5 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { platform } from "@tauri-apps/plugin-os";
 import {
 	applyUpdate,
 	checkUpdate,
@@ -12,10 +13,22 @@ import {
 } from "./apiFunctions";
 import { appLog } from "../utils/logger";
 
+function isDesktopHotswapSupported(): boolean {
+	if (!isTauri()) {
+		return false;
+	}
+	try {
+		const p = platform();
+		return p !== "android" && p !== "ios";
+	} catch {
+		return false;
+	}
+}
+
 // Subscribe to hotswap lifecycle events for debugging
 if (typeof window !== "undefined") {
 	void (async () => {
-		if (!isTauri()) return;
+		if (!isDesktopHotswapSupported()) return;
 		await listen("hotswap://lifecycle", (event) => {
 			appLog.debug("[hotswap-lifecycle]", JSON.stringify(event.payload));
 		});
@@ -126,12 +139,12 @@ export function getCurrentHotswapChannel(): HotswapChannel {
 const OTA_UPDATES_ENABLED = import.meta.env.VITE_OTA_UPDATES_ENABLED === "true";
 
 export function isHotswapAvailable(): boolean {
-	return isTauri() && OTA_UPDATES_ENABLED;
+	return isDesktopHotswapSupported() && OTA_UPDATES_ENABLED;
 }
 
 export async function markHotswapStartupReady(): Promise<void> {
 	// Runs even with OTA off: it confirms the running bundle to the native plugin.
-	if (!isTauri() || startupReadyNotified) {
+	if (!isDesktopHotswapSupported() || startupReadyNotified) {
 		return;
 	}
 

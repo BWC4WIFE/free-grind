@@ -122,3 +122,12 @@
 - Modified: `src-tauri/Cargo.toml`
 - Modified: `src-tauri/Cargo.lock`
 - Modified: `src-tauri/tauri.conf.json`
+
+
+[2026-12-04 22:53] - Task: Disable hotswap on mobile and defer non-critical startup checks to resolve Android launch hang
+- Modified: `src-tauri/src/lib.rs`
+- Modified: `src-tauri/capabilities/default.json`
+- Modified: `src-tauri/capabilities/hotswap.json`
+- Modified: `src/services/hotswap.ts`
+- Modified: `src/services/runtimeContext.ts`
+- Modified: `src/main.tsx`

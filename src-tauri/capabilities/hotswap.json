@@ -3,6 +3,6 @@
 	"identifier": "hotswap",
 	"description": "Enable hotswap only on platforms where the plugin is compiled in",
 	"windows": ["main"],
-	"platforms": ["macOS", "windows", "linux", "android"],
+	"platforms": ["macOS", "windows", "linux"],
 	"permissions": ["hotswap:default"]
 }

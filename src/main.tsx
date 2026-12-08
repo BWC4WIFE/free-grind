@@ -36,23 +36,6 @@ void (async () => {
 	const renderManager =
 		runtimeContext.mode === "manager" || runtimeContext.instanceLabel === "manager";
 
-	if (!renderManager) {
-		// Only enable Hotswap OTA updates for child app mode in production.
-		// Manager mode should stay on the local manager UI bundle.
-		if (import.meta.env.PROD) {
-			void markHotswapStartupReady().then(() => autoCheckAndInstallUpdate());
-		}
-
-		if (isTauri()) {
-			void initChatContactIndex().catch((err) => {
-				appLog.warn("[chat-index] failed to initialize:", err);
-			});
-			void initChatDb().catch((err) => {
-				appLog.warn("[chat-db] failed to initialize:", err);
-			});
-		}
-	}
-
 	ReactDOM.createRoot(document.getElementById("app")!).render(
 		<React.StrictMode>
 			<CrashBoundary>
@@ -69,4 +52,29 @@ void (async () => {
 			</CrashBoundary>
 		</React.StrictMode>,
 	);
+
+	if (!renderManager) {
+		const runDeferredStartup = () => {
+			// Only enable Hotswap OTA updates for child app mode in production.
+			// Manager mode should stay on the local manager UI bundle.
+			if (import.meta.env.PROD) {
+				void markHotswapStartupReady().then(() => autoCheckAndInstallUpdate());
+			}
+
+			if (isTauri()) {
+				void initChatContactIndex().catch((err) => {
+					appLog.warn("[chat-index] failed to initialize:", err);
+				});
+				void initChatDb().catch((err) => {
+					appLog.warn("[chat-db] failed to initialize:", err);
+				});
+			}
+		};
+
+		requestAnimationFrame(() => {
+			requestAnimationFrame(() => {
+				window.setTimeout(runDeferredStartup, 600);
+			});
+		});
+	}
 })();
