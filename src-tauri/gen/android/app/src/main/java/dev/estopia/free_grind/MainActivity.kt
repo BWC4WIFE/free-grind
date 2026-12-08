@@ -127,17 +127,12 @@ class MainActivity : TauriActivity() {
     }
 
     private var pendingRefreshedFcmToken: String? = null
-    private const val GOOGLE_REDIRECT_SCHEME =
-      "com.googleusercontent.apps.993086076922-r0bff77hcghf7c1n88pc5o9v24g19ga1"
   }
 
   private var webViewRef: WebView? = null
   private var pendingFcmToken: String? = null
   private var latestFcmToken: String? = null
   private var pendingFacebookOAuthPayload: String? = null
-  private var pendingGoogleOAuthPayload: String? = null
-  private var googleOAuthInFlight: Boolean = false
-  private var googleOAuthCancelRunnable: Runnable? = null
   private var facebookOAuthDialog: Dialog? = null
   private val mainHandler = Handler(Looper.getMainLooper())
   // Bounded pool prevents Binder-thread exhaustion when many WebSocket messages
@@ -256,12 +251,6 @@ class MainActivity : TauriActivity() {
         pendingFacebookOAuthPayload = it
       }
     }
-    pendingGoogleOAuthPayload?.let { payload ->
-      pendingGoogleOAuthPayload = null
-      dispatchOAuthPayloadToWebview("fg:google-oauth", payload, 0) {
-        pendingGoogleOAuthPayload = it
-      }
-    }
     handleNotificationIntent(intent)
   }
 
@@ -317,18 +306,10 @@ class MainActivity : TauriActivity() {
         pendingFacebookOAuthPayload = it
       }
     }
-    pendingGoogleOAuthPayload?.let { payload ->
-      pendingGoogleOAuthPayload = null
-      dispatchOAuthPayloadToWebview("fg:google-oauth", payload, 0) {
-        pendingGoogleOAuthPayload = it
-      }
-    }
     handleNotificationIntent(intent)
-    scheduleGoogleOAuthCancelIfNeeded()
   }
 
   override fun onPause() {
-    cancelPendingGoogleOAuthCancelCheck()
     inForeground = false
     super.onPause()
   }
@@ -483,13 +464,6 @@ class MainActivity : TauriActivity() {
     }
 
     @JavascriptInterface
-    fun startGoogleOAuth(oauthUrl: String) {
-      runOnUiThread {
-        openGoogleOAuthBrowser(oauthUrl)
-      }
-    }
-
-    @JavascriptInterface
     fun vibrate(durationMs: Long) {
       try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -512,7 +486,6 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onDestroy() {
-    cancelPendingGoogleOAuthCancelCheck()
     if (activityRef?.get() === this) {
       activityRef = null
     }
@@ -650,12 +623,6 @@ class MainActivity : TauriActivity() {
       val fullUrl = dataUri.toString()
       intent.data = null
       handleFacebookOAuthCallbackUrl(fullUrl)
-      return
-    }
-    if (dataUri != null && dataUri.scheme == GOOGLE_REDIRECT_SCHEME) {
-      val fullUrl = dataUri.toString()
-      intent.data = null
-      handleGoogleOAuthCallbackUrl(fullUrl)
       return
     }
 
@@ -869,80 +836,6 @@ class MainActivity : TauriActivity() {
     return false
   }
 
-  private fun cancelPendingGoogleOAuthCancelCheck() {
-    googleOAuthCancelRunnable?.let { mainHandler.removeCallbacks(it) }
-    googleOAuthCancelRunnable = null
-  }
-
-  private fun scheduleGoogleOAuthCancelIfNeeded() {
-    cancelPendingGoogleOAuthCancelCheck()
-    if (!googleOAuthInFlight) {
-      return
-    }
-    val runnable = Runnable {
-      googleOAuthCancelRunnable = null
-      if (googleOAuthInFlight) {
-        googleOAuthInFlight = false
-        dispatchGoogleOAuthResult(code = null, state = null, error = "Google login cancelled")
-      }
-    }
-    googleOAuthCancelRunnable = runnable
-    mainHandler.postDelayed(runnable, 1200)
-  }
-
-  private fun openGoogleOAuthBrowser(oauthUrl: String) {
-    cancelPendingGoogleOAuthCancelCheck()
-    val uri = try {
-      Uri.parse(oauthUrl)
-    } catch (_: Exception) {
-      dispatchGoogleOAuthResult(code = null, state = null, error = "Invalid Google OAuth URL")
-      return
-    }
-
-    googleOAuthInFlight = true
-    val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-      putExtras(
-        Bundle().apply {
-          putBinder("android.support.customtabs.extra.SESSION", null)
-        }
-      )
-      putExtra("android.support.customtabs.extra.ENABLE_URLBAR_HIDING", true)
-    }
-
-    try {
-      startActivity(browserIntent)
-    } catch (t: Throwable) {
-      googleOAuthInFlight = false
-      dispatchGoogleOAuthResult(
-        code = null,
-        state = null,
-        error = t.message ?: "Failed to open browser for Google login",
-      )
-    }
-  }
-
-  private fun handleGoogleOAuthCallbackUrl(url: String): Boolean {
-    if (!url.startsWith("$GOOGLE_REDIRECT_SCHEME:")) {
-      return false
-    }
-
-    cancelPendingGoogleOAuthCancelCheck()
-    googleOAuthInFlight = false
-
-    val state = extractUrlParam(url, "state")
-    val code = extractUrlParam(url, "code")
-    if (code != null) {
-      dispatchGoogleOAuthResult(code = code, state = state, error = null)
-      return true
-    }
-
-    val err = extractUrlParam(url, "error_description")
-      ?: extractUrlParam(url, "error")
-      ?: "Missing authorization code in Google callback"
-    dispatchGoogleOAuthResult(code = null, state = state, error = err)
-    return true
-  }
-
   private fun dismissFacebookOAuthDialog() {
     facebookOAuthDialog?.dismiss()
     facebookOAuthDialog = null
@@ -1043,17 +936,6 @@ class MainActivity : TauriActivity() {
     }.toString()
     dispatchOAuthPayloadToWebview("fg:facebook-oauth", payload, 0) {
       pendingFacebookOAuthPayload = it
-    }
-  }
-
-  private fun dispatchGoogleOAuthResult(code: String?, state: String?, error: String?) {
-    val payload = JSONObject().apply {
-      if (code != null) put("code", code)
-      if (state != null) put("state", state)
-      if (error != null) put("error", error)
-    }.toString()
-    dispatchOAuthPayloadToWebview("fg:google-oauth", payload, 0) {
-      pendingGoogleOAuthPayload = it
     }
   }
 

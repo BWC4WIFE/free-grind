@@ -1,13 +1,53 @@
 import { useState, type InputHTMLAttributes, type ReactNode } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { isTauri } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { platform } from "@tauri-apps/plugin-os";
 import { useAuth } from "../../contexts/useAuth";
 import { AuthShell } from "../../components/ui/auth-shell";
+import { BottomSheet } from "../../components/ui/bottom-sheet";
 import { Button } from "../../components/ui/button";
 import { BugReportButton } from "../../components/ui/BugReportButton";
 import type { SignInMethod } from "../../types/auth";
 import { useTranslation } from "react-i18next";
-import { Mail, Lock, KeyRound, AlertCircle, HelpCircle, ChevronDown, ChevronUp, ClipboardPaste, Eye, EyeOff } from "lucide-react";
+import { Mail, Lock, KeyRound, AlertCircle, HelpCircle, ChevronDown, ChevronUp, ClipboardPaste, Eye, EyeOff, ExternalLink, X } from "lucide-react";
 import { cn } from "../../utils/cn";
+
+const OPEN_GRIND_GOOGLE_OAUTH_APK_URL =
+	"https://github.com/VityaSchel/open-grind-google-oauth-android-app/releases";
+const FIREFOX_GOOGLE_OAUTH_EXT_URL =
+	"https://addons.mozilla.org/en-US/firefox/addon/grindr-google-oauth/";
+
+function isAndroidRuntime(): boolean {
+	if (
+		typeof (window as Window & { FreeGrindBridge?: unknown }).FreeGrindBridge !== "undefined"
+	) {
+		return true;
+	}
+	if (!isTauri()) {
+		return false;
+	}
+	try {
+		return platform() === "android";
+	} catch {
+		return false;
+	}
+}
+
+function openExternalHelper(url: string): void {
+	openUrl(url).catch(() => {
+		window.open(url, "_blank", "noopener,noreferrer");
+	});
+}
+
+function looksLikeGoogleTokenInput(raw: string): boolean {
+	const clean = raw.trim().replace(/^['"]|['"]$/g, "");
+	return (
+		clean.startsWith("ya29.") ||
+		/ya29\.[A-Za-z0-9._-]+/.test(clean) ||
+		/^fg(?:bundle)?1:/i.test(clean)
+	);
+}
 
 function AuthMethodTab({
 	active,
@@ -108,9 +148,20 @@ export function SignInPage() {
 	const [isTokenLoading, setIsTokenLoading] = useState(false);
 	const [isFacebookLoading, setIsFacebookLoading] = useState(false);
 	const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+	const [showAndroidGoogleSheet, setShowAndroidGoogleSheet] = useState(false);
+	const [googleTokenInput, setGoogleTokenInput] = useState("");
+	const [googleSheetError, setGoogleSheetError] = useState<string | null>(null);
 
-	const { login, loginWithJwt, loginWithFacebook, loginWithGoogle, error } = useAuth();
+	const {
+		login,
+		loginWithJwt,
+		loginWithFacebook,
+		loginWithGoogle,
+		loginWithGoogleToken,
+		error,
+	} = useAuth();
 	const navigate = useNavigate();
+	const isAndroid = isAndroidRuntime();
 
 	const isPasswordFormValid = email.trim().length > 0 && password.trim().length > 0;
 	const isTokenFormValid = jwtToken.trim().length > 0;
@@ -165,6 +216,11 @@ export function SignInPage() {
 	};
 
 	const handleGoogleLogin = async () => {
+		if (isAndroid) {
+			setGoogleSheetError(null);
+			setShowAndroidGoogleSheet(true);
+			return;
+		}
 		setIsGoogleLoading(true);
 		try {
 			await loginWithGoogle();
@@ -173,6 +229,68 @@ export function SignInPage() {
 			// AuthContext updates `error`, which is rendered in the form.
 		} finally {
 			setIsGoogleLoading(false);
+		}
+	};
+
+	const submitGoogleTokenValue = async (rawToken: string) => {
+		const trimmed = rawToken.trim();
+		if (!trimmed) {
+			setGoogleSheetError(
+				t("auth.sign_in.google_android_empty", {
+					defaultValue: "Paste your Google token (ya29...) first.",
+				}),
+			);
+			return;
+		}
+		if (!looksLikeGoogleTokenInput(trimmed)) {
+			setGoogleSheetError(
+				t("auth.sign_in.google_android_invalid_hint", {
+					defaultValue:
+						"That doesn't look like a Google OAuth token (usually starts with ya29.) or an exported fg1: session token.",
+				}),
+			);
+			return;
+		}
+		setGoogleSheetError(null);
+		setIsGoogleLoading(true);
+		try {
+			if (/^fg(?:bundle)?1:/i.test(trimmed)) {
+				await loginWithJwt(trimmed);
+			} else {
+				await loginWithGoogleToken(trimmed);
+			}
+			setShowAndroidGoogleSheet(false);
+			navigate("/");
+		} catch {
+			// AuthContext displays the toast/error; keep sheet open so the user can retry.
+		} finally {
+			setIsGoogleLoading(false);
+		}
+	};
+
+	const handlePasteGoogleToken = async (autoSubmit = false) => {
+		try {
+			const clip = await navigator.clipboard?.readText();
+			const value = clip?.trim() ?? "";
+			if (!value) {
+				setGoogleSheetError(
+					t("auth.sign_in.google_android_clipboard_empty", {
+						defaultValue: "Clipboard is empty. Copy the token from the Google helper first.",
+					}),
+				);
+				return;
+			}
+			setGoogleTokenInput(value);
+			setGoogleSheetError(null);
+			if (autoSubmit) {
+				await submitGoogleTokenValue(value);
+			}
+		} catch {
+			setGoogleSheetError(
+				t("auth.sign_in.google_android_clipboard_blocked", {
+					defaultValue: "Could not read clipboard automatically. Long-press the box below to paste.",
+				}),
+			);
 		}
 	};
 
@@ -371,10 +489,10 @@ export function SignInPage() {
 									</li>
 									<li>
 										<span className="font-medium text-[var(--text)]">
-											{t("auth.sign_in.token_guide_tp_label", { defaultValue: "Facebook or Apple account:" })}
+											{t("auth.sign_in.token_guide_tp_label", { defaultValue: "Google, Facebook, or Apple account:" })}
 										</span>{" "}
 										{t("auth.sign_in.token_guide_tp", {
-											defaultValue: "Paste a Facebook access token (EAA...) or redirect URL. For Apple Sign-In accounts, sideloaded apps cannot run native Apple auth — use Forgot Password on web.grindr.com with your Apple ID or @privaterelay.appleid.com email to set a password or extract a session token.",
+											defaultValue: "Paste a Google access token (ya29...) from Continue with Google's Android helper / webextension, or a Facebook token (EAA...) / redirect URL. For Apple Sign-In accounts, sideloaded apps cannot run native Apple auth — use Forgot Password on web.grindr.com with your Apple ID or @privaterelay.appleid.com email to set a password or extract a session token.",
 										})}
 									</li>
 								</ol>
@@ -411,6 +529,171 @@ export function SignInPage() {
 					/>
 				</form>
 			)}
+			{showAndroidGoogleSheet ? (
+				<BottomSheet
+					onClose={() => {
+						if (!isGoogleLoading) setShowAndroidGoogleSheet(false);
+					}}
+					isProcessing={isGoogleLoading}
+					panelClassName="max-h-[88dvh]"
+				>
+					<div className="space-y-4 overflow-y-auto px-4 pb-2 pt-1">
+						<div className="flex items-start justify-between gap-3">
+							<div>
+								<h2 className="text-base font-bold text-[var(--text)]">
+									{t("auth.sign_in.google_android_title", {
+										defaultValue: "Sign in with Google on Android",
+									})}
+								</h2>
+								<p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+									{t("auth.sign_in.google_android_subtitle", {
+										defaultValue:
+											"Google blocks embedded Android WebView sign-ins. Sign in once using one of these helpers, copy the token, and paste it below — Free Grind will stay signed in automatically afterward.",
+									})}
+								</p>
+							</div>
+							<button
+								type="button"
+								disabled={isGoogleLoading}
+								onClick={() => setShowAndroidGoogleSheet(false)}
+								aria-label={t("common.close", { defaultValue: "Close" })}
+								className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+							>
+								<X className="h-4 w-4" />
+							</button>
+						</div>
+
+						<div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/65 p-3 text-xs">
+							<p className="font-semibold text-[var(--text)]">
+								{t("auth.sign_in.google_android_step1_title", {
+									defaultValue: "Step 1: Get your Google token (ya29...)",
+								})}
+							</p>
+							<div className="grid gap-2">
+								<button
+									type="button"
+									onClick={() => openExternalHelper(OPEN_GRIND_GOOGLE_OAUTH_APK_URL)}
+									className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left transition hover:border-[var(--accent)]"
+								>
+									<div>
+										<div className="font-semibold text-[var(--text)]">
+											{t("auth.sign_in.google_android_helper_apk", {
+												defaultValue: "Open Grind Google OAuth App (Recommended)",
+											})}
+										</div>
+										<div className="text-[11px] text-[var(--text-muted)]">
+											{t("auth.sign_in.google_android_helper_apk_desc", {
+												defaultValue: "Install the tiny helper APK, sign in, and tap Copy token.",
+											})}
+										</div>
+									</div>
+									<ExternalLink className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+								</button>
+								<button
+									type="button"
+									onClick={() => openExternalHelper(FIREFOX_GOOGLE_OAUTH_EXT_URL)}
+									className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left transition hover:border-[var(--accent)]"
+								>
+									<div>
+										<div className="font-semibold text-[var(--text)]">
+											{t("auth.sign_in.google_android_firefox_ext", {
+												defaultValue: "Firefox for Android Extension",
+											})}
+										</div>
+										<div className="text-[11px] text-[var(--text-muted)]">
+											{t("auth.sign_in.google_android_firefox_ext_desc", {
+												defaultValue: "Add the extension in Firefox, open web.grindr.com, and copy token.",
+											})}
+										</div>
+									</div>
+									<ExternalLink className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+								</button>
+							</div>
+							<p className="text-[11px] text-[var(--text-muted)]">
+								{t("auth.sign_in.google_android_desktop_tip", {
+									defaultValue:
+										"Tip: If you already signed in on Windows/Mac/iOS Free Grind, you can copy an exported fg1: token and paste it here too.",
+								})}
+							</p>
+						</div>
+
+						<form
+							onSubmit={(e) => {
+								e.preventDefault();
+								void submitGoogleTokenValue(googleTokenInput);
+							}}
+							className="space-y-3"
+						>
+							<div className="space-y-1.5">
+								<label
+									htmlFor="fg-android-google-token"
+									className="block text-xs font-semibold text-[var(--text)]"
+								>
+									{t("auth.sign_in.google_android_step2_title", {
+										defaultValue: "Step 2: Paste token and sign in",
+									})}
+								</label>
+								<IconInput
+									id="fg-android-google-token"
+									icon={<KeyRound className="h-4 w-4" />}
+									type="text"
+									value={googleTokenInput}
+									onChange={(e) => {
+										setGoogleTokenInput(e.target.value);
+										if (googleSheetError) setGoogleSheetError(null);
+									}}
+									placeholder="ya29.... or fg1:..."
+									autoComplete="off"
+									rightSlot={
+										<button
+											type="button"
+											onClick={() => void handlePasteGoogleToken(false)}
+											aria-label={t("auth.sign_in.paste_token", { defaultValue: "Paste token from clipboard" })}
+											title={t("auth.sign_in.paste_token", { defaultValue: "Paste token from clipboard" })}
+											className="text-[var(--text-muted)] transition-colors hover:text-[var(--text)]"
+										>
+											<ClipboardPaste className="h-4 w-4" />
+										</button>
+									}
+								/>
+							</div>
+
+							{(googleSheetError || error) ? (
+								<div className="flex items-center gap-2 rounded-xl border border-[color-mix(in_srgb,var(--border)_60%,#f87171_40%)] bg-[color-mix(in_srgb,var(--surface)_88%,#f87171_12%)] px-3 py-2 text-xs text-[var(--text)]">
+									<AlertCircle className="h-4 w-4 shrink-0 text-[#f87171]" />
+									<span>{googleSheetError || error}</span>
+								</div>
+							) : null}
+
+							<div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+								<Button
+									type="button"
+									variant="secondary"
+									disabled={isGoogleLoading}
+									onClick={() => void handlePasteGoogleToken(true)}
+									className="w-full"
+								>
+									<ClipboardPaste className="mr-1.5 h-4 w-4" />
+									{t("auth.sign_in.google_android_paste_and_signin", {
+										defaultValue: "Paste & Sign In",
+									})}
+								</Button>
+								<Button
+									type="submit"
+									variant="primary"
+									loading={isGoogleLoading}
+									disabled={!googleTokenInput.trim() || isGoogleLoading}
+									className="w-full"
+								>
+									{isGoogleLoading
+										? t("auth.sign_in.signing_in")
+										: t("auth.sign_in.submit")}
+								</Button>
+							</div>
+						</form>
+					</div>
+				</BottomSheet>
+			) : null}
 		</AuthShell>
 	);
 }

@@ -4,6 +4,7 @@ import { cn } from "../../utils/cn";
 import { FEED_HEADER_OFFSET, FEED_MASK_GRADIENT_STOP } from "../../config/design-config";
 import { useDesktopBreakpoint } from "../../hooks/useDesktopBreakpoint";
 import { SMOOTH_SCROLL_CONFIG } from "../../config/scroll-config";
+import { isTouchOnlyDevice, startLenisIdleRaf } from "../../utils/lenisRaf";
 
 interface FeedScrollContainerProps extends React.HTMLAttributes<HTMLDivElement> {
 	children: React.ReactNode;
@@ -33,13 +34,17 @@ export const FeedScrollContainer = forwardRef<HTMLDivElement, FeedScrollContaine
 		);
 
 		useEffect(() => {
-			if (!isDesktop || !innerRef.current || !SMOOTH_SCROLL_CONFIG.enabled) {
+			const wrapper = innerRef.current;
+			if (!isDesktop || !wrapper || !SMOOTH_SCROLL_CONFIG.enabled) {
+				return;
+			}
+			if (!SMOOTH_SCROLL_CONFIG.smoothTouch && isTouchOnlyDevice()) {
 				return;
 			}
 
 			const lenis = new Lenis({
-				wrapper: innerRef.current,
-				content: innerRef.current.firstElementChild as HTMLElement,
+				wrapper,
+				content: wrapper.firstElementChild as HTMLElement,
 				lerp: SMOOTH_SCROLL_CONFIG.lerp,
 				duration: SMOOTH_SCROLL_CONFIG.duration,
 				wheelMultiplier: SMOOTH_SCROLL_CONFIG.wheelMultiplier,
@@ -47,16 +52,11 @@ export const FeedScrollContainer = forwardRef<HTMLDivElement, FeedScrollContaine
 				smoothWheel: true,
 			});
 
-			let rafId: number;
-			function raf(time: number) {
-				lenis.raf(time);
-				rafId = requestAnimationFrame(raf);
-			}
-			rafId = requestAnimationFrame(raf);
+			const stopRaf = startLenisIdleRaf(lenis, wrapper);
 
 			return () => {
+				stopRaf();
 				lenis.destroy();
-				cancelAnimationFrame(rafId);
 			};
 		}, [isDesktop]);
 

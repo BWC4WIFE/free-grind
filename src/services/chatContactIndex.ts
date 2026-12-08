@@ -179,6 +179,8 @@ export async function initChatContactIndex(): Promise<void> {
 	await getDb();
 }
 
+const CONTACT_INDEX_BATCH_CHUNK_SIZE = 50;
+
 export async function upsertChatContactIndexFromInbox(
 	entries: InboxContactIndexInput[],
 ): Promise<void> {
@@ -189,50 +191,64 @@ export async function upsertChatContactIndexFromInbox(
 	const db = await getDb();
 	const accountId = getActiveAccountScopeId();
 	const now = Date.now();
+	const cleanEntries = entries
+		.map((entry) => ({
+			profileId: entry.profileId.trim(),
+			conversationId: entry.conversationId,
+			lastMessageTimestamp: entry.lastMessageTimestamp,
+			unreadCount: Math.max(0, entry.unreadCount ?? 0),
+		}))
+		.filter((entry) => entry.profileId.length > 0);
+	if (cleanEntries.length === 0) {
+		return;
+	}
 
 	await executeWithLockRetry(db, "upsert-from-inbox", async () => {
-		for (const entry of entries) {
-			const profileId = entry.profileId.trim();
-			if (!profileId) {
-				continue;
-			}
-
-			await db.execute(
-				`
-			INSERT INTO chat_contact_index (
-				account_id,
-				profile_id,
-				conversation_id,
-				last_message_timestamp,
-				unread_count,
-				has_chatted,
-				updated_at
-			) VALUES ($1, $2, $3, $4, $5, 1, $6)
-			ON CONFLICT(account_id, profile_id) DO UPDATE SET
-				conversation_id = COALESCE(excluded.conversation_id, chat_contact_index.conversation_id),
-				last_message_timestamp = CASE
-					WHEN excluded.last_message_timestamp IS NULL THEN chat_contact_index.last_message_timestamp
-					WHEN chat_contact_index.last_message_timestamp IS NULL THEN excluded.last_message_timestamp
-					WHEN excluded.last_message_timestamp > chat_contact_index.last_message_timestamp THEN excluded.last_message_timestamp
-					ELSE chat_contact_index.last_message_timestamp
-				END,
-				unread_count = COALESCE(excluded.unread_count, chat_contact_index.unread_count),
-				has_chatted = 1,
-				updated_at = excluded.updated_at
-			`,
-				[
+		for (let i = 0; i < cleanEntries.length; i += CONTACT_INDEX_BATCH_CHUNK_SIZE) {
+			const chunk = cleanEntries.slice(i, i + CONTACT_INDEX_BATCH_CHUNK_SIZE);
+			const valuesSql: string[] = [];
+			const params: unknown[] = [];
+			for (const entry of chunk) {
+				const base = params.length;
+				valuesSql.push(
+					`($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, 1, $${base + 6})`,
+				);
+				params.push(
 					accountId,
-					profileId,
+					entry.profileId,
 					entry.conversationId,
 					entry.lastMessageTimestamp,
-					Math.max(0, entry.unreadCount ?? 0),
+					entry.unreadCount,
 					now,
-				],
+				);
+			}
+			await db.execute(
+				`
+				INSERT INTO chat_contact_index (
+					account_id,
+					profile_id,
+					conversation_id,
+					last_message_timestamp,
+					unread_count,
+					has_chatted,
+					updated_at
+				) VALUES ${valuesSql.join(", ")}
+				ON CONFLICT(account_id, profile_id) DO UPDATE SET
+					conversation_id = COALESCE(excluded.conversation_id, chat_contact_index.conversation_id),
+					last_message_timestamp = CASE
+						WHEN excluded.last_message_timestamp IS NULL THEN chat_contact_index.last_message_timestamp
+						WHEN chat_contact_index.last_message_timestamp IS NULL THEN excluded.last_message_timestamp
+						WHEN excluded.last_message_timestamp > chat_contact_index.last_message_timestamp THEN excluded.last_message_timestamp
+						ELSE chat_contact_index.last_message_timestamp
+					END,
+					unread_count = COALESCE(excluded.unread_count, chat_contact_index.unread_count),
+					has_chatted = 1,
+					updated_at = excluded.updated_at
+				`,
+				params,
 			);
 		}
 	});
-
-	// appLog.debug("[chat-index] upsert from inbox", { count: entries.length });
 }
 
 export async function upsertChatContactIndexFromGrid(
@@ -245,40 +261,53 @@ export async function upsertChatContactIndexFromGrid(
 	const db = await getDb();
 	const accountId = getActiveAccountScopeId();
 	const now = Date.now();
+	const cleanEntries = entries
+		.map((entry) => ({
+			profileId: entry.profileId.trim(),
+			unreadCount: Math.max(0, entry.unreadCount ?? 0),
+		}))
+		.filter((entry) => entry.profileId.length > 0);
+	if (cleanEntries.length === 0) {
+		return;
+	}
 
 	await executeWithLockRetry(db, "upsert-from-grid", async () => {
-		for (const entry of entries) {
-			const profileId = entry.profileId.trim();
-			if (!profileId) {
-				continue;
+		for (let i = 0; i < cleanEntries.length; i += CONTACT_INDEX_BATCH_CHUNK_SIZE) {
+			const chunk = cleanEntries.slice(i, i + CONTACT_INDEX_BATCH_CHUNK_SIZE);
+			const valuesSql: string[] = [];
+			const params: unknown[] = [];
+			for (const entry of chunk) {
+				const base = params.length;
+				const hasChatted = entry.unreadCount > 0 ? 1 : 0;
+				valuesSql.push(
+					`($${base + 1}, $${base + 2}, NULL, NULL, $${base + 3}, $${base + 4}, $${base + 5})`,
+				);
+				params.push(accountId, entry.profileId, entry.unreadCount, hasChatted, now);
 			}
-
-			const unreadCount = Math.max(0, entry.unreadCount ?? 0);
-
 			await db.execute(
 				`
-			INSERT INTO chat_contact_index (
-				account_id,
-				profile_id,
-				conversation_id,
-				last_message_timestamp,
-				unread_count,
-				has_chatted,
-				updated_at
-			) VALUES ($1, $2, NULL, NULL, $3, CASE WHEN $3 > 0 THEN 1 ELSE 0 END, $4)
-			ON CONFLICT(account_id, profile_id) DO UPDATE SET
-				unread_count = CASE
-					WHEN excluded.unread_count > chat_contact_index.unread_count THEN excluded.unread_count
-					ELSE chat_contact_index.unread_count
-				END,
-				has_chatted = CASE
-					WHEN chat_contact_index.has_chatted = 1 THEN 1
-					WHEN excluded.unread_count > 0 THEN 1
-					ELSE 0
-				END,
-				updated_at = excluded.updated_at
-			`,
-				[accountId, profileId, unreadCount, now],
+				INSERT INTO chat_contact_index (
+					account_id,
+					profile_id,
+					conversation_id,
+					last_message_timestamp,
+					unread_count,
+					has_chatted,
+					updated_at
+				) VALUES ${valuesSql.join(", ")}
+				ON CONFLICT(account_id, profile_id) DO UPDATE SET
+					unread_count = CASE
+						WHEN excluded.unread_count > chat_contact_index.unread_count THEN excluded.unread_count
+						ELSE chat_contact_index.unread_count
+					END,
+					has_chatted = CASE
+						WHEN chat_contact_index.has_chatted = 1 THEN 1
+						WHEN excluded.unread_count > 0 THEN 1
+						ELSE 0
+					END,
+					updated_at = excluded.updated_at
+				`,
+				params,
 			);
 		}
 	});

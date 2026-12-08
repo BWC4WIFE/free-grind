@@ -248,21 +248,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			},
 		);
 
-	const waitForNativeGoogleCode = (expectedState: string) =>
-		waitForNativeOAuthEvent<{ code?: string; state?: string; error?: string }, string>(
+	const waitForNativeGoogleToken = () =>
+		waitForNativeOAuthEvent<{ accessToken?: string; error?: string }, string>(
 			"fg:google-oauth",
 			"Google login timed out",
 			(detail) => {
-				if (detail?.error) {
-					throw new Error(detail.error);
+				if (detail?.accessToken) {
+					return detail.accessToken;
 				}
-				if (detail?.state !== expectedState) {
-					throw new Error("Google login state mismatch");
-				}
-				if (detail?.code) {
-					return detail.code;
-				}
-				throw new Error("Google login cancelled");
+				throw new Error(detail?.error || "Google login cancelled");
 			},
 		);
 
@@ -333,10 +327,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			return callMethod("start_facebook_oauth_flow");
 		});
 
+	const loginWithGoogleToken = (token: string) =>
+		completeThirdPartyLogin("Google", "loginWithGoogleToken", () =>
+			callMethod("login_with_google_token", { token }),
+		);
+
 	const loginWithGoogle = () =>
 		completeThirdPartyLogin("Google", "loginWithGoogle", async () => {
 			const nativeWindow = window as Window & {
-				FreeGrindBridge?: { startGoogleOAuth?: (url: string) => void };
 				webkit?: {
 					messageHandlers?: {
 						freeGrindGoogleOAuth?: { postMessage: (body: unknown) => void };
@@ -344,40 +342,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 				};
 			};
 
-			if (typeof nativeWindow.FreeGrindBridge?.startGoogleOAuth === "function") {
-				const prepared = await callMethod("prepare_google_oauth_flow", {
-					platform: "android",
-				});
-				const codePromise = waitForNativeGoogleCode(prepared.state);
-				nativeWindow.FreeGrindBridge.startGoogleOAuth(prepared.url);
-				const code = await codePromise;
-				return callMethod("login_with_google", {
-					platform: "android",
-					code,
-					codeVerifier: prepared.codeVerifier,
-					redirectUri: prepared.redirectUri,
-				});
-			}
-
 			if (
 				typeof nativeWindow.webkit?.messageHandlers?.freeGrindGoogleOAuth?.postMessage ===
 				"function"
 			) {
-				const prepared = await callMethod("prepare_google_oauth_flow", {
-					platform: "ios",
-				});
-				const codePromise = waitForNativeGoogleCode(prepared.state);
+				const prepared = await callMethod("prepare_google_oauth_webview");
+				const tokenPromise = waitForNativeGoogleToken();
 				nativeWindow.webkit.messageHandlers.freeGrindGoogleOAuth.postMessage({
 					url: prepared.url,
-					callbackScheme: prepared.callbackScheme,
+					nonce: prepared.nonce,
+					resultPath: prepared.resultPath,
+					initScript: prepared.initScript,
+					userAgent: prepared.userAgent,
 				});
-				const code = await codePromise;
-				return callMethod("login_with_google", {
-					platform: "ios",
-					code,
-					codeVerifier: prepared.codeVerifier,
-					redirectUri: prepared.redirectUri,
-				});
+				const accessToken = await tokenPromise;
+				return callMethod("login_with_google_token", { token: accessToken });
 			}
 
 			return callMethod("start_google_oauth_flow");
@@ -525,13 +504,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			]);
 			if (state.userId != null && !hasSyncedMasterDbThisLaunch) {
 				hasSyncedMasterDbThisLaunch = true;
-				void syncMasterDatabase()
-					.then(() => {
-						invalidateKnownProfileDirectoryCache();
-					})
-					.catch((err) =>
-						appLog.warn("[master-db] initial sync failed", err),
-					);
+				window.setTimeout(() => {
+					void syncMasterDatabase()
+						.then(() => {
+							invalidateKnownProfileDirectoryCache();
+						})
+						.catch((err) =>
+							appLog.warn("[master-db] initial sync failed", err),
+						);
+				}, 6_000);
 			}
 			dispatch({ type: "SET_SETTINGS_READY", payload: true });
 		})();
@@ -609,13 +590,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		};
 	}, [callMethod, asAppError, state.userId, state.isLoading]);
 
-	// Retry sync after login if we already captured a token from native code.
+	// Retry sync after login on Android if a native FCM token already arrived.
 	useEffect(() => {
-		if (state.isLoading || !state.userId) {
+		const hasAndroidBridge =
+			typeof (window as Window & { FreeGrindBridge?: unknown }).FreeGrindBridge !== "undefined";
+		if (!hasAndroidBridge || state.isLoading || !state.userId) {
 			return;
 		}
 
 		let cancelled = false;
+		let intervalId: number | null = null;
+		const stopPolling = () => {
+			if (intervalId !== null) {
+				window.clearInterval(intervalId);
+				intervalId = null;
+			}
+		};
 
 		const trySync = () => {
 			if (cancelled) {
@@ -631,7 +621,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			const effectiveToken = token || fallbackToken;
 
 			if (!effectiveToken) {
-				appLog.debug("[PUSH_SYNC] No cached token found while logged in");
 				return;
 			}
 
@@ -646,6 +635,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			const syncMarker = `${effectiveToken}::${state.userId}`;
 			const lastSyncedMarker = window.localStorage.getItem(PUSH_TOKEN_SYNCED_STORAGE_KEY);
 			if (lastSyncedMarker === syncMarker) {
+				stopPolling();
 				return;
 			}
 
@@ -653,6 +643,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			void callMethod("sync_push_token", { token: effectiveToken })
 				.then(() => {
 					window.localStorage.setItem(PUSH_TOKEN_SYNCED_STORAGE_KEY, syncMarker);
+					stopPolling();
 					appLog.debug("[PUSH_SYNC] Cached push token sync succeeded");
 				})
 				.catch((error) => {
@@ -665,10 +656,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		};
 
 		trySync();
-		const interval = window.setInterval(trySync, 5000);
+		if (
+			window.localStorage.getItem(PUSH_TOKEN_SYNCED_STORAGE_KEY) !==
+			`${window.localStorage.getItem(PUSH_TOKEN_STORAGE_KEY) ?? ""}::${state.userId}`
+		) {
+			intervalId = window.setInterval(trySync, 5000);
+		}
 		return () => {
 			cancelled = true;
-			window.clearInterval(interval);
+			stopPolling();
 		};
 	}, [callMethod, asAppError, state.userId, state.isLoading]);
 
@@ -691,6 +687,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 		loginWithJwt,
 		loginWithFacebook,
 		loginWithGoogle,
+		loginWithGoogleToken,
 		logout,
 		checkAuth,
 		savedAccounts,

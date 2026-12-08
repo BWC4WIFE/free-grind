@@ -32,24 +32,19 @@ export const methodSchemas = {
 			profileId: z.coerce.number().int().nonnegative(),
 		}),
 	},
-	prepare_google_oauth_flow: {
-		request: z.object({
-			platform: z.enum(["android", "ios"]),
-		}),
+	prepare_google_oauth_webview: {
+		request: z.undefined(),
 		response: z.object({
 			url: z.string().min(1),
-			state: z.string().min(1),
-			codeVerifier: z.string().min(1),
-			redirectUri: z.string().min(1),
-			callbackScheme: z.string().min(1),
+			nonce: z.string().min(1),
+			resultPath: z.string().min(1),
+			initScript: z.string().min(1),
+			userAgent: z.string().min(1),
 		}),
 	},
-	login_with_google: {
+	login_with_google_token: {
 		request: z.object({
-			platform: z.enum(["android", "ios"]),
-			code: z.string().min(1),
-			codeVerifier: z.string().min(1),
-			redirectUri: z.string().min(1),
+			token: z.string().min(1),
 		}),
 		response: z.object({
 			profileId: z.coerce.number().int().nonnegative(),

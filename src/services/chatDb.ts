@@ -804,6 +804,7 @@ export async function setActiveChatDbUser(profileId: number | null): Promise<voi
 		return;
 	}
 
+	recentKnownProfileUpserts.clear();
 	invalidateKnownProfileDirectoryCache();
 
 	// Wait for any already-queued writes on the outgoing connection to settle
@@ -932,7 +933,11 @@ export async function upsertConversation(
 				sourceProfileId,
 			};
 			await writeKnownProfileTx(db, knownEntry, now);
-			invalidateKnownProfileDirectoryCache();
+			recentKnownProfileUpserts.delete(otherProfileId);
+			mergeEntriesIntoDirectoryCache(
+				[normalizePreparedKnownProfile(knownEntry, sourceProfileId)],
+				now,
+			);
 			mirrorToMasterDb("upsert-conversation-known-profile", async (mdb) => {
 				await writeKnownProfileTx(mdb, knownEntry, now);
 			});
@@ -3238,6 +3243,55 @@ function collectValidImageHashes(entry: KnownProfileUpsertInput): string[] {
 	return Array.from(seen);
 }
 
+const KNOWN_PROFILE_BATCH_SIZE = 50;
+const KNOWN_PROFILE_UPSERT_DEDUPE_TTL_MS = 5 * 60_000;
+const MAX_KNOWN_PROFILE_DEDUPE_ENTRIES = 5_000;
+const recentKnownProfileUpserts = new Map<string, { sig: string; at: number }>();
+
+type PreparedKnownProfile = {
+	profileId: string;
+	displayName: string | null;
+	primaryImageHash: string | null;
+	hashes: string[];
+	isFavorite: boolean;
+	sourceProfileId: string | null;
+	signature: string;
+};
+
+function normalizePreparedKnownProfile(
+	entry: KnownProfileUpsertInput,
+	fallbackSourceProfileId: string | null,
+): PreparedKnownProfile | null {
+	const profileId = sanitizeProfileId(entry.profileId);
+	if (!profileId) return null;
+
+	const rawDisplayName =
+		typeof entry.displayName === "string" && entry.displayName.trim().length > 0
+			? entry.displayName.trim()
+			: null;
+	const displayName =
+		rawDisplayName && rawDisplayName !== `Profile ${profileId}` ? rawDisplayName : null;
+	const primaryImageHash =
+		typeof entry.primaryImageHash === "string" && entry.primaryImageHash.trim().length > 0
+			? entry.primaryImageHash.trim()
+			: null;
+	const hashes = collectValidImageHashes({ ...entry, primaryImageHash });
+	const isFavorite = entry.isFavorite === true;
+	const sourceProfileId = entry.sourceProfileId?.trim() || fallbackSourceProfileId || null;
+	const sortedHashes = [...hashes].sort();
+	const signature = `${displayName ?? ""}\0${primaryImageHash ?? ""}\0${isFavorite ? "1" : "0"}\0${sourceProfileId ?? ""}\0${sortedHashes.join(",")}`;
+
+	return {
+		profileId,
+		displayName,
+		primaryImageHash,
+		hashes,
+		isFavorite,
+		sourceProfileId,
+		signature,
+	};
+}
+
 async function writeKnownProfileTx(
 	db: Database,
 	entry: KnownProfileUpsertInput,
@@ -3311,6 +3365,143 @@ async function writeKnownProfileTx(
 	return hashes;
 }
 
+async function writeKnownProfilesBatchTx(
+	db: Database,
+	entries: PreparedKnownProfile[],
+	now: number,
+): Promise<Map<string, string[]>> {
+	const hashesByProfile = new Map<string, string[]>();
+	if (entries.length === 0) {
+		return hashesByProfile;
+	}
+
+	const photoRows: Array<{
+		id: string;
+		profileId: string;
+		hash: string;
+		sourceProfileId: string | null;
+	}> = [];
+	const seenPhotoIds = new Set<string>();
+	const nameRows: Array<{
+		id: string;
+		profileId: string;
+		displayName: string;
+		sourceProfileId: string | null;
+	}> = [];
+
+	for (const entry of entries) {
+		if (entry.hashes.length > 0) {
+			hashesByProfile.set(entry.profileId, entry.hashes);
+			for (const hash of entry.hashes) {
+				const id = `${entry.profileId}:${hash}`;
+				if (!seenPhotoIds.has(id)) {
+					seenPhotoIds.add(id);
+					photoRows.push({
+						id,
+						profileId: entry.profileId,
+						hash,
+						sourceProfileId: entry.sourceProfileId,
+					});
+				}
+			}
+		}
+		if (entry.displayName) {
+			nameRows.push({
+				id: `${entry.profileId}:${entry.displayName}`,
+				profileId: entry.profileId,
+				displayName: entry.displayName,
+				sourceProfileId: entry.sourceProfileId,
+			});
+		}
+	}
+
+	for (let i = 0; i < entries.length; i += KNOWN_PROFILE_BATCH_SIZE) {
+		const chunk = entries.slice(i, i + KNOWN_PROFILE_BATCH_SIZE);
+		const params: unknown[] = [];
+		const placeholders = chunk
+			.map((entry, idx) => {
+				const base = idx * 6;
+				params.push(
+					entry.profileId,
+					entry.displayName,
+					entry.primaryImageHash,
+					entry.isFavorite ? 1 : 0,
+					entry.sourceProfileId,
+					now,
+				);
+				return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`;
+			})
+			.join(", ");
+		await db.execute(
+			`
+			INSERT INTO known_profiles (
+				profile_id, display_name, primary_image_hash, is_favorite, source_profile_id, updated_at
+			) VALUES ${placeholders}
+			ON CONFLICT(profile_id) DO UPDATE SET
+				display_name = COALESCE(NULLIF(excluded.display_name, ''), known_profiles.display_name),
+				primary_image_hash = COALESCE(NULLIF(excluded.primary_image_hash, ''), known_profiles.primary_image_hash),
+				is_favorite = CASE
+					WHEN excluded.is_favorite = 1 OR known_profiles.is_favorite = 1 THEN 1
+					ELSE 0
+				END,
+				source_profile_id = COALESCE(NULLIF(known_profiles.source_profile_id, ''), excluded.source_profile_id),
+				updated_at = excluded.updated_at
+			`,
+			params,
+		);
+	}
+
+	for (let i = 0; i < photoRows.length; i += KNOWN_PROFILE_BATCH_SIZE) {
+		const chunk = photoRows.slice(i, i + KNOWN_PROFILE_BATCH_SIZE);
+		const params: unknown[] = [];
+		const placeholders = chunk
+			.map((row, idx) => {
+				const base = idx * 5;
+				params.push(row.id, row.profileId, row.hash, now, row.sourceProfileId);
+				return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 4}, $${base + 5})`;
+			})
+			.join(", ");
+		await db.execute(
+			`
+			INSERT INTO profile_photo_history (
+				id, profile_id, image_hash, first_seen_at, last_seen_at, source_profile_id
+			) VALUES ${placeholders}
+			ON CONFLICT(id) DO UPDATE SET
+				first_seen_at = MIN(profile_photo_history.first_seen_at, excluded.first_seen_at),
+				last_seen_at = MAX(profile_photo_history.last_seen_at, excluded.last_seen_at),
+				source_profile_id = COALESCE(NULLIF(profile_photo_history.source_profile_id, ''), excluded.source_profile_id)
+			`,
+			params,
+		);
+	}
+
+	for (let i = 0; i < nameRows.length; i += KNOWN_PROFILE_BATCH_SIZE) {
+		const chunk = nameRows.slice(i, i + KNOWN_PROFILE_BATCH_SIZE);
+		const params: unknown[] = [];
+		const placeholders = chunk
+			.map((row, idx) => {
+				const base = idx * 5;
+				params.push(row.id, row.profileId, row.displayName, now, row.sourceProfileId);
+				return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 4}, $${base + 5})`;
+			})
+			.join(", ");
+		await db.execute(
+			`
+			INSERT INTO profile_display_name_history (
+				id, profile_id, display_name, first_seen_at, last_seen_at, source_profile_id
+			) VALUES ${placeholders}
+			ON CONFLICT(id) DO UPDATE SET
+				first_seen_at = MIN(profile_display_name_history.first_seen_at, excluded.first_seen_at),
+				last_seen_at = MAX(profile_display_name_history.last_seen_at, excluded.last_seen_at),
+				source_profile_id = COALESCE(NULLIF(profile_display_name_history.source_profile_id, ''), excluded.source_profile_id)
+			`,
+			params,
+		);
+	}
+
+	return hashesByProfile;
+}
+
 export async function upsertKnownProfiles(
 	entries: KnownProfileUpsertInput[],
 ): Promise<{ favoriteHashesToCache: string[] }> {
@@ -3349,64 +3540,113 @@ export async function upsertKnownProfiles(
 		return { favoriteHashesToCache: [] };
 	}
 
-	const db = await getDb();
 	const now = Date.now();
-	const hashesByProfile = new Map<string, string[]>();
+	const toWrite: PreparedKnownProfile[] = [];
+	const preparedById = new Map<string, PreparedKnownProfile>();
+	for (const entry of merged.values()) {
+		const prepared = normalizePreparedKnownProfile(entry, activeOwnerId);
+		if (!prepared) continue;
+		const cached = recentKnownProfileUpserts.get(prepared.profileId);
+		if (
+			cached &&
+			cached.sig === prepared.signature &&
+			now - cached.at < KNOWN_PROFILE_UPSERT_DEDUPE_TTL_MS
+		) {
+			continue;
+		}
+		toWrite.push(prepared);
+		preparedById.set(prepared.profileId, prepared);
+	}
+
+	if (toWrite.length === 0) {
+		return { favoriteHashesToCache: [] };
+	}
+
+	const db = await getDb();
+	let hashesByProfile = new Map<string, string[]>();
 
 	await executeWithLockRetry(db, "upsert-known-profiles", async () => {
-		for (const entry of merged.values()) {
-			const hashes = await writeKnownProfileTx(db, entry, now);
-			if (hashes.length > 0) {
-				hashesByProfile.set(entry.profileId, hashes);
+		hashesByProfile = await writeKnownProfilesBatchTx(db, toWrite, now);
+	});
+	for (const entry of toWrite) {
+		recentKnownProfileUpserts.set(entry.profileId, { sig: entry.signature, at: now });
+	}
+	if (recentKnownProfileUpserts.size > MAX_KNOWN_PROFILE_DEDUPE_ENTRIES) {
+		for (const [key, value] of recentKnownProfileUpserts) {
+			if (now - value.at >= KNOWN_PROFILE_UPSERT_DEDUPE_TTL_MS) {
+				recentKnownProfileUpserts.delete(key);
 			}
 		}
-	});
-	invalidateKnownProfileDirectoryCache();
-	const mergedEntries = Array.from(merged.values());
-	mirrorToMasterDb("upsert-known-profiles", async (mdb) => {
-		for (const entry of mergedEntries) {
-			await writeKnownProfileTx(mdb, entry, now);
-			if (entry.isFavorite === true) {
-				const favAccountId = entry.sourceProfileId?.trim() || activeOwnerId;
-				if (favAccountId) {
-					await mdb.execute(
-						`
-						INSERT INTO account_profile_favorites (account_id, profile_id, updated_at)
-						VALUES ($1, $2, $3)
-						ON CONFLICT(account_id, profile_id) DO UPDATE SET
-							updated_at = MAX(account_profile_favorites.updated_at, excluded.updated_at)
-						`,
-						[favAccountId, entry.profileId, now],
-					);
+		if (recentKnownProfileUpserts.size > MAX_KNOWN_PROFILE_DEDUPE_ENTRIES) {
+			for (const key of recentKnownProfileUpserts.keys()) {
+				recentKnownProfileUpserts.delete(key);
+				if (recentKnownProfileUpserts.size <= MAX_KNOWN_PROFILE_DEDUPE_ENTRIES) {
+					break;
 				}
 			}
+		}
+	}
+	mergeEntriesIntoDirectoryCache(toWrite, now);
+
+	mirrorToMasterDb("upsert-known-profiles", async (mdb) => {
+		await writeKnownProfilesBatchTx(mdb, toWrite, now);
+		const favRows = toWrite
+			.map((entry) => ({
+				accountId: entry.sourceProfileId?.trim() || activeOwnerId,
+				profileId: entry.profileId,
+				isFavorite: entry.isFavorite,
+			}))
+			.filter((row): row is { accountId: string; profileId: string; isFavorite: boolean } =>
+				Boolean(row.isFavorite && row.accountId),
+			);
+		for (let i = 0; i < favRows.length; i += KNOWN_PROFILE_BATCH_SIZE) {
+			const chunk = favRows.slice(i, i + KNOWN_PROFILE_BATCH_SIZE);
+			const params: unknown[] = [];
+			const placeholders = chunk
+				.map((row, idx) => {
+					const base = idx * 3;
+					params.push(row.accountId, row.profileId, now);
+					return `($${base + 1}, $${base + 2}, $${base + 3})`;
+				})
+				.join(", ");
+			await mdb.execute(
+				`
+				INSERT INTO account_profile_favorites (account_id, profile_id, updated_at)
+				VALUES ${placeholders}
+				ON CONFLICT(account_id, profile_id) DO UPDATE SET
+					updated_at = MAX(account_profile_favorites.updated_at, excluded.updated_at)
+				`,
+				params,
+			);
 		}
 	});
 
 	const favoriteHashes = new Set<string>();
-	try {
-		const favQuery = `
-			SELECT profile_id FROM known_profiles WHERE is_favorite = 1
-			UNION
-			SELECT other_profile_id AS profile_id FROM conversations WHERE favorite = 1 AND other_profile_id IS NOT NULL
-			`;
-		const [activeFavRows, masterFavRows] = await Promise.all([
-			db.select<{ profile_id: string }[]>(favQuery),
-			getMasterDb()
-				.then((mdb) => mdb.select<{ profile_id: string }[]>(favQuery))
-				.catch(() => []),
-		]);
-		const favSet = new Set([...activeFavRows, ...masterFavRows].map((r) => r.profile_id));
-		for (const [profileId, hashes] of hashesByProfile) {
-			const entry = merged.get(profileId);
-			if (entry?.isFavorite || favSet.has(profileId)) {
-				for (const hash of hashes) {
-					favoriteHashes.add(hash);
+	if (hashesByProfile.size > 0) {
+		try {
+			const favQuery = `
+				SELECT profile_id FROM known_profiles WHERE is_favorite = 1
+				UNION
+				SELECT other_profile_id AS profile_id FROM conversations WHERE favorite = 1 AND other_profile_id IS NOT NULL
+				`;
+			const [activeFavRows, masterFavRows] = await Promise.all([
+				db.select<{ profile_id: string }[]>(favQuery),
+				getMasterDb()
+					.then((mdb) => mdb.select<{ profile_id: string }[]>(favQuery))
+					.catch(() => []),
+			]);
+			const favSet = new Set([...activeFavRows, ...masterFavRows].map((r) => r.profile_id));
+			for (const [profileId, hashes] of hashesByProfile) {
+				const entry = preparedById.get(profileId);
+				if (entry?.isFavorite || favSet.has(profileId)) {
+					for (const hash of hashes) {
+						favoriteHashes.add(hash);
+					}
 				}
 			}
+		} catch (error) {
+			appLog.warn("[chat-db] failed querying favorite hashes for caching", error);
 		}
-	} catch (error) {
-		appLog.warn("[chat-db] failed querying favorite hashes for caching", error);
 	}
 
 	return { favoriteHashesToCache: Array.from(favoriteHashes) };
@@ -3442,7 +3682,25 @@ export async function setKnownProfileFavorite(
 	await executeWithLockRetry(db, "set-known-profile-favorite", async () => {
 		await writeKnownProfileFavoriteTx(db, id, isFavorite, now);
 	});
-	invalidateKnownProfileDirectoryCache();
+	recentKnownProfileUpserts.delete(id);
+	if (directoryCache && directoryCache.dbName === activeChatDbName) {
+		const existing = directoryCache.value.byProfileId.get(id);
+		if (existing) {
+			const updated: KnownProfileDirectoryEntry = {
+				...existing,
+				isFavorite,
+				updatedAt: Math.max(existing.updatedAt, now),
+			};
+			directoryCache.value.byProfileId.set(id, updated);
+			if (updated.primaryImageHash) {
+				directoryCache.value.byImageHash.set(updated.primaryImageHash, updated);
+			}
+		} else {
+			invalidateKnownProfileDirectoryCache();
+		}
+	} else {
+		invalidateKnownProfileDirectoryCache();
+	}
 	const activeOwnerId = getActiveDbOwnerId();
 	mirrorToMasterDb("set-known-profile-favorite", async (mdb) => {
 		await writeKnownProfileFavoriteTx(mdb, id, isFavorite, now);
@@ -3559,7 +3817,7 @@ export async function getProfileDisplayNameHistory(
 	}));
 }
 
-const DIRECTORY_CACHE_TTL_MS = 15_000;
+const DIRECTORY_CACHE_TTL_MS = 120_000;
 type KnownProfileDirectoryResult = {
 	byProfileId: Map<string, KnownProfileDirectoryEntry>;
 	byImageHash: Map<string, KnownProfileDirectoryEntry>;
@@ -3577,6 +3835,52 @@ let directoryInFlight: {
 export function invalidateKnownProfileDirectoryCache(): void {
 	directoryCache = null;
 	directoryInFlight = null;
+}
+
+function mergeEntriesIntoDirectoryCache(
+	entries: Array<PreparedKnownProfile | null>,
+	now: number,
+): void {
+	if (!directoryCache || directoryCache.dbName !== activeChatDbName) {
+		return;
+	}
+	const { byProfileId, byImageHash } = directoryCache.value;
+	for (const entry of entries) {
+		if (!entry) continue;
+		const existing = byProfileId.get(entry.profileId);
+		const isNewPrimaryHash =
+			Boolean(entry.primaryImageHash) &&
+			entry.primaryImageHash !== existing?.primaryImageHash &&
+			!byImageHash.has(entry.primaryImageHash!);
+		const next: KnownProfileDirectoryEntry = existing
+			? {
+					profileId: entry.profileId,
+					displayName: entry.displayName || existing.displayName || null,
+					primaryImageHash: entry.primaryImageHash || existing.primaryImageHash || null,
+					isFavorite: existing.isFavorite || entry.isFavorite,
+					sourceProfileId: existing.sourceProfileId || entry.sourceProfileId || null,
+					updatedAt: Math.max(existing.updatedAt, now),
+					photoChangeCount: Math.max(
+						existing.photoChangeCount + (isNewPrimaryHash ? 1 : 0),
+						entry.hashes.length,
+					),
+				}
+			: {
+					profileId: entry.profileId,
+					displayName: entry.displayName,
+					primaryImageHash: entry.primaryImageHash,
+					isFavorite: entry.isFavorite,
+					sourceProfileId: entry.sourceProfileId,
+					updatedAt: now,
+					photoChangeCount: entry.hashes.length,
+				};
+		byProfileId.set(entry.profileId, next);
+		for (const hash of entry.hashes) {
+			if (!byImageHash.has(hash) || hash === entry.primaryImageHash) {
+				byImageHash.set(hash, next);
+			}
+		}
+	}
 }
 
 export async function getKnownProfileDirectory(): Promise<KnownProfileDirectoryResult> {
@@ -3720,21 +4024,23 @@ async function loadKnownProfileDirectoryUncached(): Promise<KnownProfileDirector
 	for (const conv of convRows) {
 		if (!conv.other_profile_id) continue;
 		let participantHash: string | null = null;
-		try {
-			const participants = JSON.parse(conv.participants_json) as Array<{
-				profileId?: unknown;
-				primaryMediaHash?: unknown;
-			}>;
-			if (Array.isArray(participants)) {
-				const partner = participants.find(
-					(p) => p && String(p.profileId) === conv.other_profile_id,
-				);
-				if (typeof partner?.primaryMediaHash === "string" && partner.primaryMediaHash.trim()) {
-					participantHash = partner.primaryMediaHash.trim();
+		if (conv.participants_json?.includes("primaryMediaHash")) {
+			try {
+				const participants = JSON.parse(conv.participants_json) as Array<{
+					profileId?: unknown;
+					primaryMediaHash?: unknown;
+				}>;
+				if (Array.isArray(participants)) {
+					const partner = participants.find(
+						(p) => p && String(p.profileId) === conv.other_profile_id,
+					);
+					if (typeof partner?.primaryMediaHash === "string" && partner.primaryMediaHash.trim()) {
+						participantHash = partner.primaryMediaHash.trim();
+					}
 				}
+			} catch {
+				// Ignore invalid JSON.
 			}
-		} catch {
-			// Ignore invalid JSON.
 		}
 		upsertInMem(
 			conv.other_profile_id,

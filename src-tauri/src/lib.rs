@@ -98,6 +98,7 @@ pub fn run() {
             .manage(AppState { client })
             .manage(Arc::new(WsState::new()))
             .setup(|app| {
+                api::headers::spawn_version_refresh();
                 #[cfg(target_os = "linux")]
                 {
                     use tauri::Manager;
@@ -134,6 +135,7 @@ pub fn run() {
                 // OS prompt.
                 #[cfg(target_os = "windows")]
                 {
+                    api::google_oauth::sweep_oauth_data_dirs_async(app.handle().clone());
                     use tauri::Manager;
                     use webview2_com::Microsoft::Web::WebView2::Win32::{
                         COREWEBVIEW2_PERMISSION_KIND_CAMERA, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
@@ -181,8 +183,8 @@ pub fn run() {
                 api::auth::login_with_jwt,
                 api::auth::login_with_facebook,
                 api::auth::start_facebook_oauth_flow,
-                api::auth::prepare_google_oauth_flow,
-                api::auth::login_with_google,
+                api::auth::prepare_google_oauth_webview,
+                api::auth::login_with_google_token,
                 api::auth::start_google_oauth_flow,
                 api::auth::refresh_token,
                 api::auth::logout,
@@ -262,6 +264,10 @@ pub fn run() {
         builder
             .manage(AppState { client })
             .manage(Arc::new(WsState::new()))
+            .setup(|_app| {
+                api::headers::spawn_version_refresh();
+                Ok(())
+            })
             .invoke_handler(tauri::generate_handler![
                 api::runtime::runtime_context,
                 api::runtime::create_child_instance,
@@ -273,8 +279,8 @@ pub fn run() {
                 api::auth::login_with_jwt,
                 api::auth::login_with_facebook,
                 api::auth::start_facebook_oauth_flow,
-                api::auth::prepare_google_oauth_flow,
-                api::auth::login_with_google,
+                api::auth::prepare_google_oauth_webview,
+                api::auth::login_with_google_token,
                 api::auth::start_google_oauth_flow,
                 api::auth::refresh_token,
                 api::auth::logout,

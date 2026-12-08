@@ -10,9 +10,6 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
-    env:
-      GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID || vars.GOOGLE_DESKTOP_CLIENT_ID }}
-      GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET || vars.GOOGLE_DESKTOP_CLIENT_SECRET }}
 
     steps:
       - uses: actions/checkout@v4

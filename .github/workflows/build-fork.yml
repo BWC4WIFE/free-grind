@@ -35,9 +35,6 @@ jobs:
   build-windows:
     if: ${{ inputs.build_windows != false }}
     runs-on: windows-latest
-    env:
-      GOOGLE_DESKTOP_CLIENT_ID: ${{ secrets.GOOGLE_DESKTOP_CLIENT_ID || vars.GOOGLE_DESKTOP_CLIENT_ID }}
-      GOOGLE_DESKTOP_CLIENT_SECRET: ${{ secrets.GOOGLE_DESKTOP_CLIENT_SECRET || vars.GOOGLE_DESKTOP_CLIENT_SECRET }}
     steps:
       - uses: actions/checkout@v4
 
@@ -78,8 +75,6 @@ jobs:
   build-android:
     if: ${{ inputs.build_android != false }}
     runs-on: ubuntu-latest
-    env:
-      GOOGLE_ANDROID_CLIENT_ID: ${{ secrets.GOOGLE_ANDROID_CLIENT_ID || vars.GOOGLE_ANDROID_CLIENT_ID }}
     steps:
       - uses: actions/checkout@v4
 

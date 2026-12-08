@@ -60,6 +60,7 @@ class KeyboardFixPlugin: Plugin, WKScriptMessageHandler, ASWebAuthenticationPres
     private var keyboardObserver: NSObjectProtocol?
     private weak var patchedWebView: WKWebView?
     private var authSession: ASWebAuthenticationSession?
+    private weak var googleOAuthController: UINavigationController?
 
     @objc public override func load(webview: WKWebView) {
         patchedWebView = webview
@@ -99,90 +100,83 @@ class KeyboardFixPlugin: Plugin, WKScriptMessageHandler, ASWebAuthenticationPres
         if message.name == "freeGrindGoogleOAuth" {
             guard let body = message.body as? [String: Any],
                   let urlString = body["url"] as? String,
-                  let callbackScheme = body["callbackScheme"] as? String,
+                  let nonce = body["nonce"] as? String,
+                  let resultPath = body["resultPath"] as? String,
+                  let initScript = body["initScript"] as? String,
                   !urlString.isEmpty,
-                  !callbackScheme.isEmpty
+                  !nonce.isEmpty,
+                  !resultPath.isEmpty,
+                  !initScript.isEmpty
             else {
                 DispatchQueue.main.async { [weak self] in
                     self?.dispatchGoogleOAuthResult(
-                        code: nil,
-                        state: nil,
+                        accessToken: nil,
                         error: "Invalid Google OAuth request"
                     )
                 }
                 return
             }
+            let userAgent = body["userAgent"] as? String
             DispatchQueue.main.async { [weak self] in
-                self?.startGoogleOAuth(urlString: urlString, callbackScheme: callbackScheme)
+                self?.startGoogleOAuth(
+                    urlString: urlString,
+                    nonce: nonce,
+                    resultPath: resultPath,
+                    initScript: initScript,
+                    userAgent: userAgent
+                )
             }
         }
     }
 
-    private func startGoogleOAuth(urlString: String, callbackScheme: String) {
-        authSession?.cancel()
-        authSession = nil
+    private func topPresentingViewController() -> UIViewController? {
+        var current = patchedWebView?.window?.rootViewController
+        while let presented = current?.presentedViewController {
+            current = presented
+        }
+        return current
+    }
 
-        guard let url = URL(string: urlString) else {
-            dispatchGoogleOAuthResult(code: nil, state: nil, error: "Invalid Google OAuth URL")
+    private func startGoogleOAuth(
+        urlString: String,
+        nonce: String,
+        resultPath: String,
+        initScript: String,
+        userAgent: String?
+    ) {
+        if let existing = googleOAuthController {
+            existing.dismiss(animated: false)
+            googleOAuthController = nil
+        }
+
+        guard let url = URL(string: urlString),
+              let presenter = topPresentingViewController()
+        else {
+            dispatchGoogleOAuthResult(
+                accessToken: nil,
+                error: "Unable to open Google sign-in sheet"
+            )
             return
         }
 
-        let session = ASWebAuthenticationSession(
-            url: url,
-            callbackURLScheme: callbackScheme
-        ) { [weak self] callbackURL, error in
+        let sheet = GoogleOAuthSheetController(
+            startURL: url,
+            nonce: nonce,
+            resultPath: resultPath,
+            initScript: initScript,
+            userAgent: userAgent
+        ) { [weak self] accessToken, error in
             DispatchQueue.main.async {
-                self?.authSession = nil
-                if let callbackURL = callbackURL {
-                    let state = self?.extractParam(from: callbackURL, key: "state")
-                    if let code = self?.extractParam(from: callbackURL, key: "code") {
-                        self?.dispatchGoogleOAuthResult(code: code, state: state, error: nil)
-                        return
-                    }
-                    if let err = self?.extractParam(from: callbackURL, key: "error_description")
-                        ?? self?.extractParam(from: callbackURL, key: "error")
-                    {
-                        self?.dispatchGoogleOAuthResult(code: nil, state: state, error: err)
-                        return
-                    }
-                    self?.dispatchGoogleOAuthResult(
-                        code: nil,
-                        state: state,
-                        error: "Missing authorization code in Google callback"
-                    )
-                    return
-                }
-
-                let nsError = error as NSError?
-                if nsError?.domain == ASWebAuthenticationSessionErrorDomain,
-                   nsError?.code == ASWebAuthenticationSessionError.canceledLogin.rawValue
-                {
-                    self?.dispatchGoogleOAuthResult(
-                        code: nil,
-                        state: nil,
-                        error: "Google login cancelled"
-                    )
-                } else {
-                    self?.dispatchGoogleOAuthResult(
-                        code: nil,
-                        state: nil,
-                        error: error?.localizedDescription ?? "Google login failed"
-                    )
-                }
+                self?.googleOAuthController = nil
+                self?.dispatchGoogleOAuthResult(accessToken: accessToken, error: error)
             }
         }
-        session.presentationContextProvider = self
-        session.prefersEphemeralWebBrowserSession = false
-        authSession = session
 
-        if !session.start() {
-            authSession = nil
-            dispatchGoogleOAuthResult(
-                code: nil,
-                state: nil,
-                error: "Failed to start Google login session"
-            )
-        }
+        let nav = UINavigationController(rootViewController: sheet)
+        nav.modalPresentationStyle = .pageSheet
+        nav.presentationController?.delegate = sheet
+        googleOAuthController = nav
+        presenter.present(nav, animated: true)
     }
 
     private func startFacebookOAuth() {
@@ -273,10 +267,9 @@ class KeyboardFixPlugin: Plugin, WKScriptMessageHandler, ASWebAuthenticationPres
         dispatchOAuthEvent(name: "fg:facebook-oauth", payload: payload)
     }
 
-    private func dispatchGoogleOAuthResult(code: String?, state: String?, error: String?) {
+    private func dispatchGoogleOAuthResult(accessToken: String?, error: String?) {
         var payload: [String: String] = [:]
-        if let code = code { payload["code"] = code }
-        if let state = state { payload["state"] = state }
+        if let accessToken = accessToken { payload["accessToken"] = accessToken }
         if let error = error { payload["error"] = error }
         dispatchOAuthEvent(name: "fg:google-oauth", payload: payload)
     }
@@ -294,6 +287,166 @@ class KeyboardFixPlugin: Plugin, WKScriptMessageHandler, ASWebAuthenticationPres
             NotificationCenter.default.removeObserver(keyboardObserver)
         }
         authSession?.cancel()
+    }
+}
+
+private final class GoogleOAuthSheetController: UIViewController,
+    WKNavigationDelegate,
+    WKUIDelegate,
+    UIAdaptivePresentationControllerDelegate
+{
+    private let startURL: URL
+    private let nonce: String
+    private let resultPath: String
+    private let initScript: String
+    private let userAgent: String?
+    private let completion: (String?, String?) -> Void
+    private var settled = false
+    private var webView: WKWebView?
+
+    init(
+        startURL: URL,
+        nonce: String,
+        resultPath: String,
+        initScript: String,
+        userAgent: String?,
+        completion: @escaping (String?, String?) -> Void
+    ) {
+        self.startURL = startURL
+        self.nonce = nonce
+        self.resultPath = resultPath
+        self.initScript = initScript
+        self.userAgent = userAgent
+        self.completion = completion
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "Continue with Google"
+        view.backgroundColor = UIColor(red: 0.06, green: 0.07, blue: 0.08, alpha: 1.0)
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            barButtonSystemItem: .cancel,
+            target: self,
+            action: #selector(handleCancel)
+        )
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
+        config.userContentController.addUserScript(
+            WKUserScript(
+                source: initScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            )
+        )
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        if let ua = userAgent, !ua.isEmpty {
+            webView.customUserAgent = ua
+        }
+        view.addSubview(webView)
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        self.webView = webView
+        webView.load(URLRequest(url: startURL))
+    }
+
+    @objc private func handleCancel() {
+        finish(accessToken: nil, error: "Google login cancelled", dismissSheet: true)
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        finish(accessToken: nil, error: "Google login cancelled", dismissSheet: false)
+    }
+
+    private func finish(accessToken: String?, error: String?, dismissSheet: Bool) {
+        guard !settled else { return }
+        settled = true
+        webView?.stopLoading()
+        if dismissSheet {
+            dismiss(animated: true) { [completion] in
+                completion(accessToken, error)
+            }
+        } else {
+            completion(accessToken, error)
+        }
+    }
+
+    private func isAllowedTarget(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" {
+            return true
+        }
+        guard scheme == "https" else {
+            return false
+        }
+        let host = (url.host ?? "").lowercased()
+        return host != "localhost"
+            && host != "tauri.localhost"
+            && !host.hasSuffix(".localhost")
+            && host != "127.0.0.1"
+            && host != "::1"
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        guard let url = navigationAction.request.url else {
+            decisionHandler(.cancel)
+            return
+        }
+
+        if url.host?.lowercased() == "web.grindr.com", url.path == resultPath {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let returnedNonce = items.first(where: { $0.name == "nonce" })?.value ?? ""
+            if returnedNonce == nonce {
+                if let token = items.first(where: { $0.name == "token" })?.value, !token.isEmpty {
+                    decisionHandler(.cancel)
+                    finish(accessToken: token, error: nil, dismissSheet: true)
+                    return
+                }
+                let err = items.first(where: { $0.name == "error" })?.value
+                decisionHandler(.cancel)
+                finish(
+                    accessToken: nil,
+                    error: (err?.isEmpty == false) ? err : "Google login failed",
+                    dismissSheet: true
+                )
+                return
+            }
+            decisionHandler(.cancel)
+            return
+        }
+
+        decisionHandler(isAllowedTarget(url) ? .allow : .cancel)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        if navigationAction.targetFrame == nil, let url = navigationAction.request.url, isAllowedTarget(url) {
+            webView.load(navigationAction.request)
+        }
+        return nil
     }
 }
 

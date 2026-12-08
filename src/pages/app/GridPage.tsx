@@ -858,11 +858,24 @@ export function GridPage() {
 		const container = feedContainerRef.current;
 		if (!container) return;
 		const key = `grid-scroll-${browseCacheKey}`;
+		let timer: ReturnType<typeof setTimeout> | null = null;
 		const handleScroll = () => {
-			sessionStorage.setItem(key, container.scrollTop.toString());
+			if (timer) {
+				clearTimeout(timer);
+			}
+			timer = setTimeout(() => {
+				timer = null;
+				sessionStorage.setItem(key, container.scrollTop.toString());
+			}, 150);
 		};
 		container.addEventListener("scroll", handleScroll, { passive: true });
-		return () => container.removeEventListener("scroll", handleScroll);
+		return () => {
+			container.removeEventListener("scroll", handleScroll);
+			if (timer) {
+				clearTimeout(timer);
+				sessionStorage.setItem(key, container.scrollTop.toString());
+			}
+		};
 	}, [browseCacheKey]);
 
 	useEffect(() => {
@@ -949,22 +962,35 @@ export function GridPage() {
 		uiPrefs.enableFloatingMiniChat,
 	]);
 
+	const lastProvenanceQueryKeyRef = useRef<string | null>(null);
+
 	useEffect(() => {
 		if (!uiPrefs.showGridCrossAccountProvenance && !uiPrefs.enableFloatingMiniChat) {
+			lastProvenanceQueryKeyRef.current = null;
 			setProvenanceByProfileId({});
 			return;
 		}
-		const profileIds = cards
-			.map((card) => card.profileId)
-			.filter((id) => !id.startsWith("demo-"));
+		const profileIds = Array.from(
+			new Set(
+				cards
+					.map((card) => card.profileId)
+					.filter((id) => !id.startsWith("demo-")),
+			),
+		);
 		if (profileIds.length === 0) {
+			lastProvenanceQueryKeyRef.current = null;
 			setProvenanceByProfileId({});
+			return;
+		}
+		const sortedKey = `${userId ?? ""}:${profileIds.slice().sort().join(",")}`;
+		if (lastProvenanceQueryKeyRef.current === sortedKey) {
 			return;
 		}
 		let cancelled = false;
 		void getCrossAccountProfileProvenance(profileIds)
 			.then((result) => {
 				if (!cancelled && isMountedRef.current) {
+					lastProvenanceQueryKeyRef.current = sortedKey;
 					setProvenanceByProfileId(result);
 				}
 			})

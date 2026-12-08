@@ -1,6 +1,6 @@
 use rand;
 use serde::Deserialize;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 use std::time::Duration;
 use wreq::header::{HeaderName, HeaderValue};
 use wreq::{Client, EmulationProvider, Http2Config, PseudoOrder, SettingsOrder, SslCurve, TlsConfig, TlsVersion};
@@ -107,28 +107,30 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const OKHTTP_POOL_IDLE: Duration = Duration::from_secs(5 * 60);
 const OKHTTP_MAX_IDLE_CONNECTIONS: usize = 5;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct VersionInfo {
     app_version: String,
     build_number: String,
 }
 
-static VERSION_INFO: OnceLock<VersionInfo> = OnceLock::new();
+static VERSION_INFO: OnceLock<RwLock<VersionInfo>> = OnceLock::new();
+static VERSION_REFRESH_STARTED: OnceLock<()> = OnceLock::new();
 #[allow(dead_code)]
 static LOCALE_INFO: OnceLock<(String, String)> = OnceLock::new();
 
-fn fetch_version_info() -> Option<VersionInfo> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .ok()?;
-
-    let response = client.get(VERSION_FILE_URL).send().ok()?;
-    if !response.status().is_success() {
-        return None;
+fn default_version_info() -> VersionInfo {
+    VersionInfo {
+        app_version: DEFAULT_APP_VERSION.to_string(),
+        build_number: DEFAULT_BUILD_NUMBER.to_string(),
     }
+}
 
-    let parsed = response.json::<VersionJson>().ok()?;
+fn version_store() -> &'static RwLock<VersionInfo> {
+    VERSION_INFO.get_or_init(|| RwLock::new(default_version_info()))
+}
+
+fn parse_version_json(body: &str) -> Option<VersionInfo> {
+    let parsed = serde_json::from_str::<VersionJson>(body).ok()?;
     let raw_version = parsed.app_version.trim();
     let build_number = parsed.build_number.trim().to_string();
     if raw_version.is_empty() || build_number.is_empty() {
@@ -149,13 +151,42 @@ fn fetch_version_info() -> Option<VersionInfo> {
     })
 }
 
-fn version_info() -> &'static VersionInfo {
-    VERSION_INFO.get_or_init(|| {
-        fetch_version_info().unwrap_or_else(|| VersionInfo {
-            app_version: DEFAULT_APP_VERSION.to_string(),
-            build_number: DEFAULT_BUILD_NUMBER.to_string(),
-        })
-    })
+async fn fetch_version_info_async() -> Option<VersionInfo> {
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(3))
+        .build()
+        .ok()?;
+
+    let response = client.get(VERSION_FILE_URL).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+
+    let text = response.text().await.ok()?;
+    parse_version_json(&text)
+}
+
+/// Refreshes the target Grindr version headers in the background without ever
+/// blocking startup or synchronous setup code paths.
+pub fn spawn_version_refresh() {
+    if VERSION_REFRESH_STARTED.set(()).is_err() {
+        return;
+    }
+    tauri::async_runtime::spawn(async {
+        if let Some(fresh) = fetch_version_info_async().await {
+            if let Ok(mut guard) = version_store().write() {
+                *guard = fresh;
+            }
+        }
+    });
+}
+
+fn version_info() -> VersionInfo {
+    version_store()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_else(|_| default_version_info())
 }
 
 /// Returns `(l_locale, accept_language)`, e.g. `("en_US", "en-US")`, derived from the

@@ -2,6 +2,7 @@ import { useEffect, useRef, ReactNode } from "react";
 import Lenis from "lenis";
 import { useLocation } from "react-router-dom";
 import { SMOOTH_SCROLL_CONFIG } from "../config/scroll-config";
+import { isTouchOnlyDevice, startLenisIdleRaf } from "../utils/lenisRaf";
 
 type SmoothScrollProps = {
 	children: ReactNode;
@@ -27,12 +28,14 @@ export function SmoothScroll({
 }: SmoothScrollProps) {
 	const lenisRef = useRef<Lenis | null>(null);
 	const location = useLocation();
+	const shouldEnableLenis = enabled && (smoothTouch || !isTouchOnlyDevice());
 
 	useEffect(() => {
-		if (!enabled) {
+		if (!shouldEnableLenis) {
 			if (lenisRef.current) {
 				lenisRef.current.destroy();
 				lenisRef.current = null;
+				delete (window as any).lenis;
 				document.documentElement.classList.remove("lenis", "lenis-smooth", "lenis-scrolling");
 			}
 			return;
@@ -58,38 +61,30 @@ export function SmoothScroll({
 		document.documentElement.classList.add("lenis");
 		document.documentElement.classList.add("lenis-smooth");
 
-		// High-performance RAF loop
-		let rafId: number;
-		function raf(time: number) {
-			lenis.raf(time);
-			rafId = requestAnimationFrame(raf);
-		}
-		rafId = requestAnimationFrame(raf);
-
-		console.log("[Lenis] Initialized on window", {
-			smoothTouch,
-			duration,
-			lerp,
-			isTouchDevice: "ontouchstart" in window,
-		});
+		const stopRaf = startLenisIdleRaf(lenis, window);
 
 		// Ensure initial size is correct
-		setTimeout(() => {
+		const resizeTimer = setTimeout(() => {
 			lenis.resize();
 		}, 100);
 
 		return () => {
+			clearTimeout(resizeTimer);
+			stopRaf();
 			lenis.destroy();
-			cancelAnimationFrame(rafId);
+			if (lenisRef.current === lenis) {
+				lenisRef.current = null;
+			}
 			delete (window as any).lenis;
 			document.documentElement.classList.remove("lenis", "lenis-smooth", "lenis-scrolling");
 		};
-	}, [enabled, smoothTouch, duration, wheelMultiplier, touchMultiplier, lerp]);
+	}, [shouldEnableLenis, duration, wheelMultiplier, touchMultiplier, lerp]);
 
 	// Global scroll-to-top on route change
 	useEffect(() => {
-		if (lenisRef.current && enabled) {
-			const pagesWithoutTopReset = ["/", "/chat"];
+		if (!enabled) return;
+		const pagesWithoutTopReset = ["/", "/chat"];
+		if (lenisRef.current) {
 			if (!pagesWithoutTopReset.includes(location.pathname)) {
 				lenisRef.current.scrollTo(0, { immediate: true });
 			}
@@ -100,11 +95,14 @@ export function SmoothScroll({
 			}, 150);
 			return () => clearTimeout(timer);
 		}
-	}, [location.pathname, enabled]);
+		if (!pagesWithoutTopReset.includes(location.pathname)) {
+			window.scrollTo(0, 0);
+		}
+	}, [location.pathname, enabled, shouldEnableLenis]);
 
 	return (
 		<>
-			{enabled && (
+			{shouldEnableLenis && (
 				<style dangerouslySetInnerHTML={{ __html: `
 					html.lenis, html.lenis body {
 						height: auto;

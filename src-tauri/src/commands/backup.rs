@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::{
     STANDARD as BASE64, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD,
@@ -36,11 +37,24 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::Mutex;
 use zip::result::ZipError;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::error::AppError;
+
+static MASTER_SYNC_MUTEX: Mutex<()> = Mutex::const_new(());
+
+async fn run_blocking<T, F>(task: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(task)
+        .await
+        .map_err(|e| AppError::Backup(format!("background backup task failed: {e}")))?
+}
 
 const BACKUP_VERSION: i64 = 2;
 const EXPORT_PROGRESS_EVENT: &str = "backup-export-progress";
@@ -1129,6 +1143,11 @@ fn ensure_optional_directory_tables(conn: &Connection) -> Result<(), AppError> {
         );
         CREATE INDEX IF NOT EXISTS idx_account_profile_favorites_profile
             ON account_profile_favorites(profile_id);
+        CREATE TABLE IF NOT EXISTS master_sync_state (
+            file_name TEXT PRIMARY KEY,
+            file_sig TEXT NOT NULL,
+            synced_at INTEGER NOT NULL
+        );
         "#,
     )?;
     add_column_if_missing(conn, "conversations", "source_owner_id", "TEXT")?;
@@ -1583,7 +1602,7 @@ fn resolve_export_dest_path(app: &AppHandle, dest_path: &str) -> Result<PathBuf,
 }
 
 #[tauri::command]
-pub fn export_backup_to_file(
+pub async fn export_backup_to_file(
     app: AppHandle,
     db_file_name: String,
     owner_user_id: i64,
@@ -1591,22 +1610,25 @@ pub fn export_backup_to_file(
     categories: Vec<String>,
     tables: Option<Vec<String>>,
 ) -> Result<(), AppError> {
-    let db_path = resolve_db_path(&app, &db_file_name)?;
-    let resolved_dest = resolve_export_dest_path(&app, &dest_path)?;
-    export_backup_to_path_with_options(
-        &db_path,
-        owner_user_id,
-        &resolved_dest,
-        &categories,
-        tables.as_deref(),
-        |progress| {
-            let _ = app.emit(EXPORT_PROGRESS_EVENT, progress);
-        },
-    )
+    run_blocking(move || {
+        let db_path = resolve_db_path(&app, &db_file_name)?;
+        let resolved_dest = resolve_export_dest_path(&app, &dest_path)?;
+        export_backup_to_path_with_options(
+            &db_path,
+            owner_user_id,
+            &resolved_dest,
+            &categories,
+            tables.as_deref(),
+            |progress| {
+                let _ = app.emit(EXPORT_PROGRESS_EVENT, progress);
+            },
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn export_sqlite_db_to_file(
+pub async fn export_sqlite_db_to_file(
     app: AppHandle,
     db_file_name: String,
     owner_user_id: i64,
@@ -1614,16 +1636,19 @@ pub fn export_sqlite_db_to_file(
     categories: Option<Vec<String>>,
     tables: Option<Vec<String>>,
 ) -> Result<String, AppError> {
-    let db_path = resolve_db_path(&app, &db_file_name)?;
-    let resolved_dest = resolve_export_dest_path(&app, &dest_path)?;
-    export_sqlite_db_to_path(
-        &db_path,
-        owner_user_id,
-        &resolved_dest,
-        categories.as_deref(),
-        tables.as_deref(),
-    )?;
-    Ok(resolved_dest.to_string_lossy().into_owned())
+    run_blocking(move || {
+        let db_path = resolve_db_path(&app, &db_file_name)?;
+        let resolved_dest = resolve_export_dest_path(&app, &dest_path)?;
+        export_sqlite_db_to_path(
+            &db_path,
+            owner_user_id,
+            &resolved_dest,
+            categories.as_deref(),
+            tables.as_deref(),
+        )?;
+        Ok(resolved_dest.to_string_lossy().into_owned())
+    })
+    .await
 }
 
 fn poll_sqlite_connection(conn: &Connection) -> Result<Vec<PolledTableInfo>, AppError> {
@@ -1761,29 +1786,39 @@ fn poll_zip_at_path(src_path: &Path) -> Result<DatabasePollResult, AppError> {
 }
 
 #[tauri::command]
-pub fn poll_database_tables(
+pub async fn poll_database_tables(
     app: AppHandle,
     db_file_name: Option<String>,
     src_path: Option<String>,
 ) -> Result<DatabasePollResult, AppError> {
-    if let Some(raw_path) = src_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let path = Path::new(raw_path);
-        if is_sqlite_file(path) {
-            return poll_sqlite_at_path(path);
+    run_blocking(move || {
+        if let Some(raw_path) = src_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let path = Path::new(raw_path);
+            if is_sqlite_file(path) {
+                return poll_sqlite_at_path(path);
+            }
+            return poll_zip_at_path(path);
         }
-        return poll_zip_at_path(path);
-    }
-    let db_name = db_file_name.unwrap_or_else(|| "chat.sqlite3".to_owned());
-    let db_path = resolve_db_path(&app, &db_name)?;
-    poll_sqlite_at_path(&db_path)
+        let db_name = db_file_name.unwrap_or_else(|| "chat.sqlite3".to_owned());
+        let db_path = resolve_db_path(&app, &db_name)?;
+        poll_sqlite_at_path(&db_path)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn list_local_databases(app: AppHandle) -> Result<Vec<LocalDatabaseEntry>, AppError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
+pub async fn list_local_databases(app: AppHandle) -> Result<Vec<LocalDatabaseEntry>, AppError> {
+    run_blocking(move || {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
+        list_local_databases_in_dir(&dir)
+    })
+    .await
+}
+
+fn list_local_databases_in_dir(dir: &Path) -> Result<Vec<LocalDatabaseEntry>, AppError> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
@@ -1943,7 +1978,7 @@ fn preview_zip_table_at_path(
 }
 
 #[tauri::command]
-pub fn preview_table_rows(
+pub async fn preview_table_rows(
     app: AppHandle,
     db_file_name: Option<String>,
     src_path: Option<String>,
@@ -1951,18 +1986,21 @@ pub fn preview_table_rows(
     limit: Option<u32>,
     offset: Option<u32>,
 ) -> Result<TablePreviewResult, AppError> {
-    let clamped_limit = limit.unwrap_or(50).clamp(1, 200);
-    let safe_offset = offset.unwrap_or(0);
-    if let Some(raw_path) = src_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let path = Path::new(raw_path);
-        if is_sqlite_file(path) {
-            return preview_sqlite_table_at_path(path, &table_name, clamped_limit, safe_offset);
+    run_blocking(move || {
+        let clamped_limit = limit.unwrap_or(50).clamp(1, 200);
+        let safe_offset = offset.unwrap_or(0);
+        if let Some(raw_path) = src_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let path = Path::new(raw_path);
+            if is_sqlite_file(path) {
+                return preview_sqlite_table_at_path(path, &table_name, clamped_limit, safe_offset);
+            }
+            return preview_zip_table_at_path(path, &table_name, clamped_limit, safe_offset);
         }
-        return preview_zip_table_at_path(path, &table_name, clamped_limit, safe_offset);
-    }
-    let db_name = db_file_name.unwrap_or_else(|| "chat.sqlite3".to_owned());
-    let db_path = resolve_db_path(&app, &db_name)?;
-    preview_sqlite_table_at_path(&db_path, &table_name, clamped_limit, safe_offset)
+        let db_name = db_file_name.unwrap_or_else(|| "chat.sqlite3".to_owned());
+        let db_path = resolve_db_path(&app, &db_name)?;
+        preview_sqlite_table_at_path(&db_path, &table_name, clamped_limit, safe_offset)
+    })
+    .await
 }
 
 fn inspect_backup_at_path(src_path: &Path, owner_user_id: i64) -> Result<BackupInspection, AppError> {
@@ -2044,8 +2082,11 @@ fn inspect_backup_at_path(src_path: &Path, owner_user_id: i64) -> Result<BackupI
 }
 
 #[tauri::command]
-pub fn inspect_backup_file(src_path: String, owner_user_id: i64) -> Result<BackupInspection, AppError> {
-    inspect_backup_at_path(Path::new(&src_path), owner_user_id)
+pub async fn inspect_backup_file(
+    src_path: String,
+    owner_user_id: i64,
+) -> Result<BackupInspection, AppError> {
+    run_blocking(move || inspect_backup_at_path(Path::new(&src_path), owner_user_id)).await
 }
 
 fn copy_generic_sqlite_table<F>(
@@ -2173,7 +2214,9 @@ where
         .unwrap_or_default();
 
     let mut dst_conn = Connection::open(db_path)?;
-    dst_conn.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = OFF;")?;
+    dst_conn.execute_batch(
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = OFF;",
+    )?;
     ensure_optional_directory_tables(&dst_conn)?;
     let partner_to_conv_id = if manifest_owner != owner_user_id {
         load_existing_partner_map(&dst_conn)
@@ -2516,7 +2559,7 @@ where
 }
 
 #[tauri::command]
-pub fn import_backup_from_file(
+pub async fn import_backup_from_file(
     app: AppHandle,
     db_file_name: String,
     owner_user_id: i64,
@@ -2525,18 +2568,21 @@ pub fn import_backup_from_file(
     tables: Option<Vec<String>>,
     source_label: Option<String>,
 ) -> Result<ImportOutcome, AppError> {
-    let db_path = resolve_db_path(&app, &db_file_name)?;
-    import_backup_from_path_with_options(
-        &db_path,
-        owner_user_id,
-        Path::new(&src_path),
-        &categories,
-        tables.as_deref(),
-        source_label.as_deref(),
-        |progress| {
-            let _ = app.emit(IMPORT_PROGRESS_EVENT, progress);
-        },
-    )
+    run_blocking(move || {
+        let db_path = resolve_db_path(&app, &db_file_name)?;
+        import_backup_from_path_with_options(
+            &db_path,
+            owner_user_id,
+            Path::new(&src_path),
+            &categories,
+            tables.as_deref(),
+            source_label.as_deref(),
+            |progress| {
+                let _ = app.emit(IMPORT_PROGRESS_EVENT, progress);
+            },
+        )
+    })
+    .await
 }
 
 fn ensure_master_schema(conn: &Connection) -> Result<(), AppError> {
@@ -2681,11 +2727,32 @@ fn ensure_master_schema(conn: &Connection) -> Result<(), AppError> {
     Ok(())
 }
 
+fn sqlite_file_signature(path: &Path) -> String {
+    fn stats(p: &Path) -> (u64, u128) {
+        let Ok(meta) = std::fs::metadata(p) else {
+            return (0, 0);
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        (meta.len(), mtime)
+    }
+    let (main_len, main_mtime) = stats(path);
+    let wal_path = PathBuf::from(format!("{}-wal", path.display()));
+    let (wal_len, wal_mtime) = stats(&wal_path);
+    format!("{main_len}:{main_mtime}:{wal_len}:{wal_mtime}")
+}
+
 fn sync_master_database_in_dir(dir: &Path) -> Result<ImportOutcome, AppError> {
     let master_path = dir.join("master.sqlite3");
     {
         let master_conn = Connection::open(&master_path)?;
-        master_conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        master_conn.execute_batch(
+            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;",
+        )?;
         ensure_master_schema(&master_conn)?;
     }
 
@@ -2707,6 +2774,25 @@ fn sync_master_database_in_dir(dir: &Path) -> Result<ImportOutcome, AppError> {
     }
     source_files.sort();
 
+    let mut recorded_sigs: HashMap<String, String> = HashMap::new();
+    {
+        let master_conn = Connection::open_with_flags(&master_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let _ = master_conn.execute_batch("PRAGMA busy_timeout = 1000;");
+        if table_exists(&master_conn, "master_sync_state").unwrap_or(false) {
+            if let Ok(mut stmt) =
+                master_conn.prepare("SELECT file_name, file_sig FROM master_sync_state")
+            {
+                if let Ok(mut rows) = stmt.query([]) {
+                    while let Ok(Some(r)) = rows.next() {
+                        if let (Ok(fname), Ok(sig)) = (r.get::<_, String>(0), r.get::<_, String>(1)) {
+                            recorded_sigs.insert(fname, sig);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let master_tables: Vec<String> = vec![
         "conversations".to_owned(),
         "conversation_meta".to_owned(),
@@ -2727,7 +2813,16 @@ fn sync_master_database_in_dir(dir: &Path) -> Result<ImportOutcome, AppError> {
     let cats: Vec<String> = vec!["chat_messages".to_owned(), "media_albums".to_owned()];
 
     let mut total_rows: u64 = 0;
+    let mut updated_sigs: Vec<(String, String)> = Vec::new();
     for src_path in source_files {
+        let Some(file_name) = src_path.file_name().and_then(|s| s.to_str()).map(str::to_owned) else {
+            continue;
+        };
+        let current_sig = sqlite_file_signature(&src_path);
+        if recorded_sigs.get(&file_name).map(String::as_str) == Some(current_sig.as_str()) {
+            continue;
+        }
+
         let owner_id = Connection::open_with_flags(&src_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .ok()
             .and_then(|conn| infer_sqlite_owner(&conn, &src_path))
@@ -2746,6 +2841,32 @@ fn sync_master_database_in_dir(dir: &Path) -> Result<ImportOutcome, AppError> {
         if owner_id > 0 {
             let _ = backfill_account_favorites_if_empty(&master_path, &src_path, owner_id);
         }
+        // Re-read signature after WAL/checkpoints in case reading touched shm metadata.
+        let post_sig = sqlite_file_signature(&src_path);
+        updated_sigs.push((file_name, post_sig));
+    }
+
+    if !updated_sigs.is_empty() {
+        let master_conn = Connection::open(&master_path)?;
+        master_conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        let tx = master_conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO master_sync_state (file_name, file_sig, synced_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(file_name) DO UPDATE SET
+                   file_sig = excluded.file_sig,
+                   synced_at = excluded.synced_at",
+            )?;
+            for (fname, sig) in updated_sigs {
+                stmt.execute(rusqlite::params![fname, sig, now_ms])?;
+            }
+        }
+        tx.commit()?;
     }
 
     Ok(ImportOutcome {
@@ -2941,7 +3062,7 @@ fn list_account_locations_in_dir(dir: &Path) -> Result<Vec<AccountLocationEntry>
         let Ok(conn) = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
             continue;
         };
-        let _ = conn.execute_batch("PRAGMA busy_timeout = 3000;");
+        let _ = conn.execute_batch("PRAGMA busy_timeout = 500;");
         let mut geohash: Option<String> = None;
         let mut location_name: Option<String> = None;
         if table_exists(&conn, "settings").unwrap_or(false) {
@@ -2997,12 +3118,17 @@ fn list_account_locations_in_dir(dir: &Path) -> Result<Vec<AccountLocationEntry>
 }
 
 #[tauri::command]
-pub fn list_account_locations(app: AppHandle) -> Result<Vec<AccountLocationEntry>, AppError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
-    list_account_locations_in_dir(&dir)
+pub async fn list_account_locations(
+    app: AppHandle,
+) -> Result<Vec<AccountLocationEntry>, AppError> {
+    run_blocking(move || {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
+        list_account_locations_in_dir(&dir)
+    })
+    .await
 }
 
 fn global_search_db(
@@ -3218,41 +3344,44 @@ fn global_search_db(
 }
 
 #[tauri::command]
-pub fn global_search_master(
+pub async fn global_search_master(
     app: AppHandle,
     query: String,
     limit: Option<u32>,
 ) -> Result<Vec<GlobalSearchResultItem>, AppError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
+    run_blocking(move || {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
 
-    let master_path = dir.join("master.sqlite3");
-    let target_path = if master_path.is_file() {
-        master_path
-    } else {
-        let mut found: Option<PathBuf> = None;
-        if let Ok(entries) = std::fs::read_dir(&dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_file() {
-                    if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                        if name.starts_with("chat-") && name.ends_with(".sqlite3") {
-                            found = Some(p);
-                            break;
+        let master_path = dir.join("master.sqlite3");
+        let target_path = if master_path.is_file() {
+            master_path
+        } else {
+            let mut found: Option<PathBuf> = None;
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                            if name.starts_with("chat-") && name.ends_with(".sqlite3") {
+                                found = Some(p);
+                                break;
+                            }
                         }
                     }
                 }
             }
-        }
-        match found {
-            Some(p) => p,
-            None => return Ok(Vec::new()),
-        }
-    };
+            match found {
+                Some(p) => p,
+                None => return Ok(Vec::new()),
+            }
+        };
 
-    global_search_db(&target_path, &query, limit)
+        global_search_db(&target_path, &query, limit)
+    })
+    .await
 }
 
 fn get_cross_account_profile_provenance_in_dir(
@@ -3317,7 +3446,7 @@ fn get_cross_account_profile_provenance_in_dir(
         let Ok(conn) = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
             continue;
         };
-        let _ = conn.execute_batch("PRAGMA busy_timeout = 3000;");
+        let _ = conn.execute_batch("PRAGMA busy_timeout = 500;");
 
         if !seeded_accounts.contains(&account_id) && table_exists(&conn, "known_profiles").unwrap_or(false) {
             let kp_cols = table_columns(&conn, "known_profiles").unwrap_or_default();
@@ -3357,6 +3486,8 @@ fn get_cross_account_profile_provenance_in_dir(
                  FROM conversations
                  WHERE other_profile_id IN ({placeholders}){owner_filter}"
             );
+            let mut matched_rows: Vec<(String, String, Option<i64>, i64, Option<String>)> =
+                Vec::new();
             if let Ok(mut stmt) = conn.prepare(&q) {
                 let params = rusqlite::params_from_iter(clean_ids.iter());
                 if let Ok(mut rows) = stmt.query(params) {
@@ -3371,35 +3502,58 @@ fn get_cross_account_profile_provenance_in_dir(
                         let preview_json: Option<String> = r.get(4).ok().flatten();
                         let conv_fav: i64 = r.get(5).unwrap_or(0);
                         if conv_fav != 0 && !seeded_accounts.contains(&account_id) {
-                            fav_sets.entry(other_id.clone()).or_default().insert(account_id.clone());
+                            fav_sets
+                                .entry(other_id.clone())
+                                .or_default()
+                                .insert(account_id.clone());
                         }
-                        let msg_count: i64 = if has_messages {
-                            conn.query_row(
-                                "SELECT COUNT(*) FROM messages WHERE conversation_id = ?1",
-                                [&conv_id],
-                                |mr| mr.get(0),
-                            )
-                            .unwrap_or(0)
-                        } else {
-                            0
-                        };
-                        let preview = extract_readable_message_text(preview_json.as_deref(), None);
-                        conv_by_profile
-                            .entry(other_id)
-                            .or_default()
-                            .insert(
-                                account_id.clone(),
-                                ProfileAccountConversation {
-                                    account_id: account_id.clone(),
-                                    conversation_id: conv_id,
-                                    last_activity_timestamp: last_ts,
-                                    unread_count,
-                                    message_count: msg_count,
-                                    last_message_preview: preview,
-                                },
-                            );
+                        matched_rows.push((conv_id, other_id, last_ts, unread_count, preview_json));
                     }
                 }
+            }
+
+            let mut msg_counts: HashMap<String, i64> = HashMap::new();
+            if has_messages && !matched_rows.is_empty() {
+                for chunk in matched_rows.chunks(500) {
+                    let conv_placeholders = std::iter::repeat("?")
+                        .take(chunk.len())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let count_sql = format!(
+                        "SELECT conversation_id, COUNT(*) FROM messages WHERE conversation_id IN ({conv_placeholders}) GROUP BY conversation_id"
+                    );
+                    if let Ok(mut cstmt) = conn.prepare(&count_sql) {
+                        let cparams = rusqlite::params_from_iter(chunk.iter().map(|row| &row.0));
+                        if let Ok(mut crows) = cstmt.query(cparams) {
+                            while let Ok(Some(cr)) = crows.next() {
+                                if let (Ok(cid), Ok(cnt)) =
+                                    (cr.get::<_, String>(0), cr.get::<_, i64>(1))
+                                {
+                                    msg_counts.insert(cid, cnt);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (conv_id, other_id, last_ts, unread_count, preview_json) in matched_rows {
+                let msg_count = msg_counts.get(&conv_id).copied().unwrap_or(0);
+                let preview = extract_readable_message_text(preview_json.as_deref(), None);
+                conv_by_profile
+                    .entry(other_id)
+                    .or_default()
+                    .insert(
+                        account_id.clone(),
+                        ProfileAccountConversation {
+                            account_id: account_id.clone(),
+                            conversation_id: conv_id,
+                            last_activity_timestamp: last_ts,
+                            unread_count,
+                            message_count: msg_count,
+                            last_message_preview: preview,
+                        },
+                    );
             }
         }
     }
@@ -3435,15 +3589,18 @@ fn get_cross_account_profile_provenance_in_dir(
 }
 
 #[tauri::command]
-pub fn get_cross_account_profile_provenance(
+pub async fn get_cross_account_profile_provenance(
     app: AppHandle,
     profile_ids: Vec<String>,
 ) -> Result<HashMap<String, ProfileCrossAccountProvenance>, AppError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
-    get_cross_account_profile_provenance_in_dir(&dir, &profile_ids)
+    run_blocking(move || {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
+        get_cross_account_profile_provenance_in_dir(&dir, &profile_ids)
+    })
+    .await
 }
 
 fn read_account_conversation_messages_in_dir(
@@ -3515,32 +3672,39 @@ fn read_account_conversation_messages_in_dir(
 }
 
 #[tauri::command]
-pub fn read_account_conversation_messages(
+pub async fn read_account_conversation_messages(
     app: AppHandle,
     account_id: String,
     conversation_id: String,
     limit: Option<u32>,
 ) -> Result<Vec<MiniChatMessage>, AppError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
-    read_account_conversation_messages_in_dir(
-        &dir,
-        &account_id,
-        &conversation_id,
-        limit.unwrap_or(40),
-    )
+    run_blocking(move || {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
+        read_account_conversation_messages_in_dir(
+            &dir,
+            &account_id,
+            &conversation_id,
+            limit.unwrap_or(40),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn sync_master_database(app: AppHandle) -> Result<ImportOutcome, AppError> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
-    std::fs::create_dir_all(&dir)?;
-    sync_master_database_in_dir(&dir)
+pub async fn sync_master_database(app: AppHandle) -> Result<ImportOutcome, AppError> {
+    let _guard = MASTER_SYNC_MUTEX.lock().await;
+    run_blocking(move || {
+        let dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|e| AppError::Backup(format!("failed to resolve app data dir: {e}")))?;
+        std::fs::create_dir_all(&dir)?;
+        sync_master_database_in_dir(&dir)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -4532,5 +4696,26 @@ mod tests {
         let msgs = read_account_conversation_messages_in_dir(dir.path(), "100", "100:555", 10).unwrap();
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].text.as_deref(), Some("hey there"));
+    }
+
+    #[test]
+    fn sync_master_database_skips_unchanged_source_files() {
+        let dir = TestDir::new("master-skip-unchanged");
+        let db1 = dir.path().join("chat-100.sqlite3");
+        let c1 = Connection::open(&db1).unwrap();
+        init_backup_test_schema(&c1);
+        c1.execute_batch(
+            "INSERT INTO known_profiles (profile_id, display_name, primary_image_hash, is_favorite, updated_at) VALUES ('555', 'Alex', 'hash1234', 0, 1000);",
+        )
+        .unwrap();
+        drop(c1);
+
+        let first = sync_master_database_in_dir(dir.path()).unwrap();
+        assert!(first.ok);
+        assert!(first.rows_imported.unwrap_or(0) > 0);
+
+        let second = sync_master_database_in_dir(dir.path()).unwrap();
+        assert!(second.ok);
+        assert_eq!(second.rows_imported, Some(0));
     }
 }

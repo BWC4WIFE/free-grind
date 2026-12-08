@@ -32,6 +32,7 @@ export interface AuthContextType extends AuthState {
 	loginWithJwt: (token: string) => Promise<void>;
 	loginWithFacebook: () => Promise<void>;
 	loginWithGoogle: () => Promise<void>;
+	loginWithGoogleToken: (token: string) => Promise<void>;
 	logout: () => Promise<void>;
 	checkAuth: () => Promise<void>;
 	savedAccounts: SavedAccountMeta[];
