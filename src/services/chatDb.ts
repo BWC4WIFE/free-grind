@@ -42,6 +42,7 @@ import type {
 import type { IndexedMessage } from "../types/chat-cache";
 import { appLog } from "../utils/logger";
 import { getMessageText } from "../utils/messageText";
+import { isMasterArchiveEnabled } from "../utils/appModePrefs";
 import { guardAgainstClosedPool } from "./sqlitePoolGuard";
 
 // Pre-multi-account file. Once a user is known, the active db switches to a
@@ -666,6 +667,34 @@ async function getMasterDb(): Promise<Database> {
 	return masterDbPromise;
 }
 
+async function selectMasterRows<T>(query: string, params?: unknown[]): Promise<T[]> {
+	if (!isMasterArchiveEnabled()) {
+		return [];
+	}
+	try {
+		const mdb = await getMasterDb();
+		return await mdb.select<T[]>(query, params);
+	} catch {
+		return [];
+	}
+}
+
+export async function closeMasterDbIfOpen(): Promise<void> {
+	invalidateKnownProfileDirectoryCache();
+	await masterWriteQueue.catch(() => undefined);
+	if (masterDbPromise) {
+		const pending = masterDbPromise;
+		masterDbPromise = null;
+		masterWriteQueue = Promise.resolve();
+		try {
+			const mdb = await pending;
+			await mdb.close(mdb.path);
+		} catch (error) {
+			appLog.warn("[master-db] failed to close master connection", error);
+		}
+	}
+}
+
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => {
 		setTimeout(resolve, ms);
@@ -743,6 +772,9 @@ function mirrorToMasterDb(
 	label: string,
 	run: (masterDb: Database) => Promise<void>,
 ): void {
+	if (!isMasterArchiveEnabled()) {
+		return;
+	}
 	void getMasterDb()
 		.then((mdb) =>
 			executeWithLockRetryOnQueue(
@@ -1316,11 +1348,7 @@ export async function getProfileSnapshot(profileId: string): Promise<StoredProfi
 			query,
 			[profileId],
 		),
-		getMasterDb()
-			.then((mdb) =>
-				mdb.select<{ profile_id: string; data: string; updated_at: number }[]>(query, [profileId]),
-			)
-			.catch(() => []),
+		selectMasterRows<{ profile_id: string; data: string; updated_at: number }>(query, [profileId]),
 	]);
 	const a = activeRows[0];
 	const m = masterRows[0];
@@ -1950,11 +1978,10 @@ export async function getMediaFile(
 	if (rows[0]) {
 		return rowToStoredMediaFile(rows[0]);
 	}
-	const masterRows = await getMasterDb()
-		.then((mdb) =>
-			mdb.select<MediaFileRow[]>("SELECT * FROM media_files WHERE media_key = $1", [mediaKey]),
-		)
-		.catch(() => []);
+	const masterRows = await selectMasterRows<MediaFileRow>(
+		"SELECT * FROM media_files WHERE media_key = $1",
+		[mediaKey],
+	);
 	return masterRows[0] ? rowToStoredMediaFile(masterRows[0]) : null;
 }
 
@@ -1976,14 +2003,10 @@ export async function getMediaFileByMessageId(
 	if (rows[0]) {
 		return rowToStoredMediaFile(rows[0]);
 	}
-	const masterRows = await getMasterDb()
-		.then((mdb) =>
-			mdb.select<MediaFileRow[]>(
-				"SELECT * FROM media_files WHERE message_id = $1 LIMIT 1",
-				[messageId],
-			),
-		)
-		.catch(() => []);
+	const masterRows = await selectMasterRows<MediaFileRow>(
+		"SELECT * FROM media_files WHERE message_id = $1 LIMIT 1",
+		[messageId],
+	);
 	return masterRows[0] ? rowToStoredMediaFile(masterRows[0]) : null;
 }
 
@@ -2178,9 +2201,7 @@ export async function getAllAlbums(): Promise<StoredAlbum[]> {
 	const query = "SELECT * FROM albums ORDER BY updated_at DESC";
 	const [activeRows, masterRows] = await Promise.all([
 		(await getDb()).select<AlbumRow[]>(query),
-		getMasterDb()
-			.then((mdb) => mdb.select<AlbumRow[]>(query))
-			.catch(() => []),
+		selectMasterRows<AlbumRow>(query),
 	]);
 	return mergeStoredAlbums(
 		activeRows.map(rowToStoredAlbum),
@@ -2192,9 +2213,7 @@ export async function getAlbum(albumId: string): Promise<StoredAlbum | null> {
 	const query = "SELECT * FROM albums WHERE album_id = $1";
 	const [activeRows, masterRows] = await Promise.all([
 		(await getDb()).select<AlbumRow[]>(query, [albumId]),
-		getMasterDb()
-			.then((mdb) => mdb.select<AlbumRow[]>(query, [albumId]))
-			.catch(() => []),
+		selectMasterRows<AlbumRow>(query, [albumId]),
 	]);
 	const merged = mergeStoredAlbums(
 		activeRows.map(rowToStoredAlbum),
@@ -2236,9 +2255,7 @@ export async function getAlbumsForOwnerProfile(
 	const query = "SELECT * FROM albums WHERE owner_profile_id = $1 ORDER BY updated_at DESC";
 	const [activeRows, masterRows] = await Promise.all([
 		(await getDb()).select<AlbumRow[]>(query, [profileId]),
-		getMasterDb()
-			.then((mdb) => mdb.select<AlbumRow[]>(query, [profileId]))
-			.catch(() => []),
+		selectMasterRows<AlbumRow>(query, [profileId]),
 	]);
 	return mergeStoredAlbums(
 		activeRows.map(rowToStoredAlbum),
@@ -2313,9 +2330,7 @@ export async function getAlbumMedia(albumId: string): Promise<StoredAlbumMedia[]
 		"SELECT * FROM album_media WHERE album_id = $1 ORDER BY position IS NULL, position ASC";
 	const [activeRows, masterRows] = await Promise.all([
 		(await getDb()).select<AlbumMediaRow[]>(query, [albumId]),
-		getMasterDb()
-			.then((mdb) => mdb.select<AlbumMediaRow[]>(query, [albumId]))
-			.catch(() => []),
+		selectMasterRows<AlbumMediaRow>(query, [albumId]),
 	]);
 	const byContentId = new Map<string, StoredAlbumMedia>();
 	for (const item of [...masterRows.map(rowToStoredAlbumMedia), ...activeRows.map(rowToStoredAlbumMedia)]) {
@@ -2388,9 +2403,10 @@ export async function getAvatar(mediaHash: string): Promise<StoredAvatar | null>
 	);
 	let row = rows[0];
 	if (!row) {
-		const masterRows = await getMasterDb()
-			.then((mdb) => mdb.select<AvatarRow[]>("SELECT * FROM avatars WHERE media_hash = $1", [mediaHash]))
-			.catch(() => []);
+		const masterRows = await selectMasterRows<AvatarRow>(
+			"SELECT * FROM avatars WHERE media_hash = $1",
+			[mediaHash],
+		);
 		row = masterRows[0];
 	}
 	return row
@@ -3631,9 +3647,7 @@ export async function upsertKnownProfiles(
 				`;
 			const [activeFavRows, masterFavRows] = await Promise.all([
 				db.select<{ profile_id: string }[]>(favQuery),
-				getMasterDb()
-					.then((mdb) => mdb.select<{ profile_id: string }[]>(favQuery))
-					.catch(() => []),
+				selectMasterRows<{ profile_id: string }>(favQuery),
 			]);
 			const favSet = new Set([...activeFavRows, ...masterFavRows].map((r) => r.profile_id));
 			for (const [profileId, hashes] of hashesByProfile) {
@@ -3760,9 +3774,7 @@ async function queryMergedProfileHistory<
 		`;
 	const [activeRows, masterRows] = await Promise.all([
 		(await getDb()).select<TRow[]>(query, [id]),
-		getMasterDb()
-			.then((mdb) => mdb.select<TRow[]>(query, [id]))
-			.catch(() => [] as TRow[]),
+		selectMasterRows<TRow>(query, [id]),
 	]);
 	const byId = new Map<string, TEntry>();
 	for (const r of [...masterRows, ...activeRows]) {
@@ -3941,11 +3953,9 @@ async function loadKnownProfileDirectoryUncached(): Promise<KnownProfileDirector
 		db.select<KnownProfileRow[]>(knownSql),
 		db.select<ConvDirRow[]>(convSql),
 		db.select<ProfilePhotoHistoryRow[]>(historySql),
-		getMasterDb().then((mdb) => mdb.select<KnownProfileRow[]>(knownSql)).catch(() => [] as KnownProfileRow[]),
-		getMasterDb().then((mdb) => mdb.select<ConvDirRow[]>(convSql)).catch(() => [] as ConvDirRow[]),
-		getMasterDb()
-			.then((mdb) => mdb.select<ProfilePhotoHistoryRow[]>(historySql))
-			.catch(() => [] as ProfilePhotoHistoryRow[]),
+		selectMasterRows<KnownProfileRow>(knownSql),
+		selectMasterRows<ConvDirRow>(convSql),
+		selectMasterRows<ProfilePhotoHistoryRow>(historySql),
 	]);
 	const knownRows = [...masterKnownRows, ...activeKnownRows];
 	const convRows = [...masterConvRows, ...activeConvRows];
@@ -4105,25 +4115,23 @@ export async function listMergedFavoriteProfileIds(): Promise<string[]> {
 	} catch {
 		// ignore
 	}
-	try {
-		const mdb = await getMasterDb();
-		const masterRows = await mdb.select<{ profile_id: string }[]>(
-			`
-			SELECT profile_id FROM known_profiles WHERE is_favorite = 1
-			UNION
-			SELECT profile_id FROM account_profile_favorites
-			`,
-		);
-		for (const r of masterRows) {
-			if (r.profile_id) ids.add(r.profile_id);
-		}
-	} catch {
-		// ignore
+	const masterRows = await selectMasterRows<{ profile_id: string }>(
+		`
+		SELECT profile_id FROM known_profiles WHERE is_favorite = 1
+		UNION
+		SELECT profile_id FROM account_profile_favorites
+		`,
+	);
+	for (const r of masterRows) {
+		if (r.profile_id) ids.add(r.profile_id);
 	}
 	return Array.from(ids);
 }
 
 export async function listMasterConversations(limit = 250): Promise<ConversationEntry[]> {
+	if (!isMasterArchiveEnabled()) {
+		return [];
+	}
 	try {
 		const mdb = await getMasterDb();
 		const rows = await mdb.select<ConversationRow[]>(
@@ -4225,14 +4233,10 @@ export async function getMergedFavoriteNoteLocal(
 			"SELECT notes, phone_number FROM favorite_notes WHERE profile_id = $1 LIMIT 1",
 			[id],
 		),
-		getMasterDb()
-			.then((mdb) =>
-				mdb.select<{ notes: string | null; phone_number: string | null }[]>(
-					"SELECT notes, phone_number FROM favorite_notes WHERE profile_id = $1 LIMIT 1",
-					[id],
-				),
-			)
-			.catch(() => []),
+		selectMasterRows<{ notes: string | null; phone_number: string | null }>(
+			"SELECT notes, phone_number FROM favorite_notes WHERE profile_id = $1 LIMIT 1",
+			[id],
+		),
 	]);
 	let mergedNote: string | null = null;
 	let mergedPhone: string | null = null;
@@ -4251,13 +4255,9 @@ export async function listMergedFavoriteNotesLocal(): Promise<
 		(await getDb()).select<{ profile_id: string; notes: string | null; phone_number: string | null }[]>(
 			"SELECT profile_id, notes, phone_number FROM favorite_notes",
 		),
-		getMasterDb()
-			.then((mdb) =>
-				mdb.select<{ profile_id: string; notes: string | null; phone_number: string | null }[]>(
-					"SELECT profile_id, notes, phone_number FROM favorite_notes",
-				),
-			)
-			.catch(() => []),
+		selectMasterRows<{ profile_id: string; notes: string | null; phone_number: string | null }>(
+			"SELECT profile_id, notes, phone_number FROM favorite_notes",
+		),
 	]);
 	const byId = new Map<string, { notes: string | null; phoneNumber: string | null }>();
 	for (const row of [...masterRows, ...activeRows]) {

@@ -8,6 +8,7 @@ import { useAuth } from "../contexts/useAuth";
 import { useApiFunctions } from "../hooks/useApiFunctions";
 import { startViewerChaser } from "../services/viewerChaser";
 import { GlobalSearchModal } from "../components/GlobalSearchModal";
+import { useAppModePrefs } from "../utils/appModePrefs";
 
 export function ProtectedLayout() {
 	const location = useLocation();
@@ -15,18 +16,19 @@ export function ProtectedLayout() {
 	const queryClient = useQueryClient();
 	const { userId } = useAuth();
 	const apiFunctions = useApiFunctions();
+	const { prefs: appModePrefs } = useAppModePrefs();
 
 	const [isGlobalSearchOpen, setIsGlobalSearchOpen] = useState(false);
 
 	useEffect(() => {
-		if (userId == null) return;
+		if (userId == null || appModePrefs.fastMode) return;
 		return startViewerChaser(
 			apiFunctions,
 			t,
 			() => userId != null,
 			() => void queryClient.invalidateQueries({ queryKey: ["interest", "list"] }),
 		);
-	}, [apiFunctions, t, userId, queryClient]);
+	}, [apiFunctions, t, userId, queryClient, appModePrefs.fastMode]);
 
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {

@@ -26,15 +26,17 @@ import { useApiFunctions } from "../hooks/useApiFunctions";
 import { getIncognitoMode } from "../utils/privacy";
 import { isGridPageActive } from "../pages/app/gridpage/activeState";
 import { appLog } from "../utils/logger";
+import { useAppModePrefs } from "../utils/appModePrefs";
 import { GRID_REFRESH_INTERVAL_MS } from "./gridRefreshInterval";
 
 export function GridAutoRefreshBridge() {
 	const { userId, settingsReady } = useAuth();
 	const { geohash } = usePreferences();
 	const apiFunctions = useApiFunctions();
+	const { prefs: appModePrefs } = useAppModePrefs();
 
 	useEffect(() => {
-		if (typeof window === "undefined" || !userId || !settingsReady) {
+		if (typeof window === "undefined" || !userId || !settingsReady || appModePrefs.fastMode) {
 			return;
 		}
 
@@ -52,7 +54,7 @@ export function GridAutoRefreshBridge() {
 		}, GRID_REFRESH_INTERVAL_MS);
 
 		return () => window.clearInterval(timer);
-	}, [userId, settingsReady, geohash, apiFunctions]);
+	}, [userId, settingsReady, geohash, apiFunctions, appModePrefs.fastMode]);
 
 	return null;
 }

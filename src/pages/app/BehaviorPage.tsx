@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { ArrowDownWideNarrow, Ban, ExternalLink, Images, LayoutGrid, MapPin, Sun, Timer, Trash2 } from "lucide-react";
+import { ArrowDownWideNarrow, Ban, Database, ExternalLink, Images, LayoutGrid, MapPin, Sun, Timer, Trash2, Zap } from "lucide-react";
 import { BackToSettings } from "../../components/BackToSettings";
 import { ToggleRow } from "../../components/ui/toggle-row";
 import { Chip } from "../../components/ui/chip";
 import { useTranslation } from "react-i18next";
 import { usePreferences } from "../../contexts/PreferencesContext";
 import { useSettingsHighlight } from "../../hooks/useSettingsHighlight";
+import { useAppModePrefs } from "../../utils/appModePrefs";
 import {
 	SKIP_BLOCK_CONFIRM_KEY,
 	SKIP_DELETE_CONVERSATION_CONFIRM_KEY,
@@ -46,6 +47,7 @@ export function BehaviorPage() {
 		() => !isDeleteConversationConfirmSkipped(),
 	);
 	const [confirmBeforeOpenLink, setConfirmBeforeOpenLink] = useState(() => !isLinkOpenConfirmSkipped());
+	const { prefs: appModePrefs, setPref: setAppModePref } = useAppModePrefs();
 
 	return (
 		<section className="app-screen">
@@ -56,6 +58,42 @@ export function BehaviorPage() {
 			</header>
 
 			<div className="grid gap-6">
+				<div>
+					<p className="mb-2 px-1 text-xs font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+						{t("behavior.performance_and_archive", { defaultValue: "Performance & Archive" })}
+					</p>
+					<div className="surface-card overflow-hidden divide-y divide-[var(--border)]">
+						<ToggleRow
+							id="behavior-fast-mode"
+							highlighted={highlightId === "behavior-fast-mode"}
+							icon={<Zap className="h-5 w-5" />}
+							iconClass="bg-emerald-500/15 text-emerald-400"
+							label={t("behavior.fast_mode", { defaultValue: "Fast Mode (Refresh on Request)" })}
+							description={t("behavior.fast_mode_desc", {
+								defaultValue:
+									"Only refresh the Grid and Messages when you open, pull down, or tap Refresh while keeping live WebSocket messages active. Disables background timers and periodic polling.",
+							})}
+							checked={appModePrefs.fastMode}
+							onChange={(checked) => setAppModePref("fastMode", checked)}
+						/>
+						<ToggleRow
+							id="behavior-master-archive"
+							highlighted={highlightId === "behavior-master-archive"}
+							icon={<Database className="h-5 w-5" />}
+							iconClass="bg-purple-500/15 text-purple-400"
+							label={t("behavior.master_archive", {
+								defaultValue: "Master Archive Profile (master.sqlite3)",
+							})}
+							description={t("behavior.master_archive_desc", {
+								defaultValue:
+									"Consolidate profiles, chats, albums, and snapshots across accounts into master.sqlite3 and enable cross-account provenance and global search.",
+							})}
+							checked={appModePrefs.masterArchiveEnabled}
+							onChange={(checked) => setAppModePref("masterArchiveEnabled", checked)}
+						/>
+					</div>
+				</div>
+
 				<div className="surface-card overflow-hidden divide-y divide-[var(--border)]">
 					<ToggleRow
 						id="behavior-confirm-block"

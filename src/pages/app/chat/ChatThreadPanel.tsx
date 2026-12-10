@@ -31,6 +31,7 @@ import {
 	PencilLine,
 	Pin,
 	Play,
+	RefreshCw,
 	Reply,
 	RotateCw,
 	SendHorizontal,
@@ -1445,6 +1446,24 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 									{isHeaderActionsMenuOpen ? (
 										<div className="absolute right-0 top-full z-30 mt-2 flex max-h-[70dvh] min-w-[210px] flex-col gap-2 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] py-2 shadow-lg">
 											<div className="flex shrink-0 flex-col gap-1 px-2">
+											{!isArchived && (
+											<button
+												type="button"
+												onClick={() => {
+													setIsHeaderActionsMenuOpen(false);
+													if (!selectedConversation) return;
+													void loadThread({
+														conversationId: selectedConversation.data.conversationId,
+														older: false,
+													});
+												}}
+												disabled={!selectedConversation || isLoadingThread}
+												className="flex items-center rounded-sm px-2 py-2 text-left text-sm text-[var(--text)] transition hover:bg-[var(--surface-2)] disabled:cursor-not-allowed disabled:opacity-40"
+											>
+												<RefreshCw className={`mr-2 h-4 w-4 opacity-70 ${isLoadingThread ? "animate-spin" : ""}`} />
+												{t("chat.refresh_messages", { defaultValue: "Refresh messages" })}
+											</button>
+											)}
 											{!isArchived && (
 											<button
 												type="button"

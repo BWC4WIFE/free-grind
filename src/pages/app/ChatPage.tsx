@@ -22,6 +22,7 @@ import { getProfilePhotoHash } from "./profile-editor/profileEditorUtils";
 import { usePresenceCheckBatch } from "../../hooks/usePresenceCheck";
 import { useAuth } from "../../contexts/useAuth";
 import { usePreferences } from "../../contexts/PreferencesContext";
+import { useAppModePrefs } from "../../utils/appModePrefs";
 import { ChatApiError, MESSAGE_PAGE_LIMIT } from "../../services/chatService";
 import { setConversationDirectory } from "../../services/conversationDirectory";
 import * as chatDb from "../../services/chatDb";
@@ -287,6 +288,7 @@ export function ChatPage() {
 	const profileImageHash = useMemo(() => getProfilePhotoHash(myProfile), [myProfile]);
 	const { unitsPreset, showAlbumSensitiveContentWarning, sortDrawerMediaByFrequency, defaultExpiringPhotos, openAlbumAsBottomSheet } = usePreferences();
 	const { userId, settingsReady } = useAuth();
+	const { prefs: appModePrefs } = useAppModePrefs();
 	const isDesktop = useDesktopBreakpoint();
 	const isChatDualPane = useCanFitDualPane();
 	const threadBottomRef = useRef<HTMLDivElement | null>(null);
@@ -3503,7 +3505,7 @@ export function ChatPage() {
 	}, [draft, selectedConversationIdForTyping]);
 
 	useEffect(() => {
-		if (realtimeStatus === "connected") {
+		if (appModePrefs.fastMode || realtimeStatus === "connected") {
 			return;
 		}
 
@@ -3522,7 +3524,7 @@ export function ChatPage() {
 		return () => {
 			window.clearInterval(intervalId);
 		};
-	}, [loadInbox, realtimeStatus]);
+	}, [loadInbox, realtimeStatus, appModePrefs.fastMode]);
 
 	// The interval above stops entirely once realtimeStatus is "connected",
 	// relying on live WS events from then on — fine while the app stays
@@ -3534,8 +3536,11 @@ export function ChatPage() {
 	// happens to be connected, or a fresh process start (AuthContext's
 	// inboxSync). Fetch the inbox once on resume so a block/unblock that
 	// happened while backgrounded gets picked up promptly, through the same
-	// reconcileReappearedConversation path as the interval above.
+	// reconcileReappearedConversation path as the interval above (disabled in Fast Mode).
 	useEffect(() => {
+		if (appModePrefs.fastMode) {
+			return;
+		}
 		const handleVisibilityChange = () => {
 			if (document.visibilityState === "visible") {
 				void loadInbox({ page: 1, replace: true, silent: true });
@@ -3545,14 +3550,17 @@ export function ChatPage() {
 		return () => {
 			document.removeEventListener("visibilitychange", handleVisibilityChange);
 		};
-	}, [loadInbox]);
+	}, [loadInbox, appModePrefs.fastMode]);
 
 	// The realtime socket can report "connected" while still silently dropping
 	// individual events (e.g. chat.v1.conversation_read), so read-receipt status
 	// for the open chat can go stale even when realtimeStatus looks healthy.
 	// Poll the active thread on a short interval, independent of connection
-	// status, as a fallback so "read"/"unread" catches up regardless.
+	// status, as a fallback so "read"/"unread" catches up regardless (disabled in Fast Mode).
 	useEffect(() => {
+		if (appModePrefs.fastMode) {
+			return;
+		}
 		// Archived conversations are gone server-side and will 404 forever —
 		// polling them for read receipts is pointless and just spams failed
 		// requests every cycle.
@@ -3588,14 +3596,14 @@ export function ChatPage() {
 		return () => {
 			window.clearInterval(intervalId);
 		};
-	}, [loadThread, selectedConversationId, archivedConversations, threadMessages, userId]);
+	}, [loadThread, selectedConversationId, archivedConversations, threadMessages, userId, appModePrefs.fastMode]);
 
 	// Periodically re-check album share status for messages in the open thread
 	// so a revoked share triggers the "no longer shared" badge without the user
 	// having to reload the thread. Uses refs so the interval itself is stable
-	// and doesn't restart on every message change.
+	// and doesn't restart on every message change (disabled in Fast Mode).
 	useEffect(() => {
-		if (!selectedConversationId) return;
+		if (appModePrefs.fastMode || !selectedConversationId) return;
 
 		const intervalId = window.setInterval(() => {
 			const cid = selectedConversationIdRef.current;
@@ -3610,7 +3618,7 @@ export function ChatPage() {
 		return () => {
 			window.clearInterval(intervalId);
 		};
-	}, [selectedConversationId, service]);
+	}, [selectedConversationId, service, userId, appModePrefs.fastMode]);
 
 	useEffect(() => {
 		if (!selectedConversationId) {

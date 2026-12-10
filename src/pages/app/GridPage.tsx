@@ -71,6 +71,7 @@ import {
 	type ProfileCrossAccountProvenance,
 } from "../../services/backupRestore";
 import { useCrossAccountUiPrefs } from "../../utils/crossAccountUiPrefs";
+import { useAppModePrefs } from "../../utils/appModePrefs";
 import { buildAccountLabelMap } from "../../utils/accountLabels";
 import { CrossAccountUiSettingsModal } from "../../components/CrossAccountUiSettingsModal";
 import { FloatingMiniChat } from "./gridpage/components/FloatingMiniChat";
@@ -240,6 +241,7 @@ export function GridPage() {
 		Record<string, string>
 	>({});
 	const { prefs: uiPrefs } = useCrossAccountUiPrefs();
+	const { prefs: appModePrefs } = useAppModePrefs();
 	const [accountLocations, setAccountLocations] = useState<AccountLocationEntry[]>([]);
 	const [provenanceByProfileId, setProvenanceByProfileId] = useState<
 		Record<string, ProfileCrossAccountProvenance>
@@ -935,7 +937,11 @@ export function GridPage() {
 	}, [cards]);
 
 	useEffect(() => {
-		if (!uiPrefs.showAccountLocationHints && !uiPrefs.showGridCrossAccountProvenance && !uiPrefs.enableFloatingMiniChat) {
+		const needsLocations =
+			uiPrefs.showAccountLocationHints ||
+			(appModePrefs.masterArchiveEnabled &&
+				(uiPrefs.showGridCrossAccountProvenance || uiPrefs.enableFloatingMiniChat));
+		if (!needsLocations) {
 			return;
 		}
 		let cancelled = false;
@@ -960,12 +966,16 @@ export function GridPage() {
 		uiPrefs.showAccountLocationHints,
 		uiPrefs.showGridCrossAccountProvenance,
 		uiPrefs.enableFloatingMiniChat,
+		appModePrefs.masterArchiveEnabled,
 	]);
 
 	const lastProvenanceQueryKeyRef = useRef<string | null>(null);
 
 	useEffect(() => {
-		if (!uiPrefs.showGridCrossAccountProvenance && !uiPrefs.enableFloatingMiniChat) {
+		if (
+			!appModePrefs.masterArchiveEnabled ||
+			(!uiPrefs.showGridCrossAccountProvenance && !uiPrefs.enableFloatingMiniChat)
+		) {
 			lastProvenanceQueryKeyRef.current = null;
 			setProvenanceByProfileId({});
 			return;
@@ -1000,7 +1010,13 @@ export function GridPage() {
 		return () => {
 			cancelled = true;
 		};
-	}, [cards, userId, uiPrefs.showGridCrossAccountProvenance, uiPrefs.enableFloatingMiniChat]);
+	}, [
+		cards,
+		userId,
+		appModePrefs.masterArchiveEnabled,
+		uiPrefs.showGridCrossAccountProvenance,
+		uiPrefs.enableFloatingMiniChat,
+	]);
 
 	const locationsById = useMemo(() => {
 		const map: Record<string, AccountLocationEntry> = {};
@@ -1123,14 +1139,14 @@ export function GridPage() {
 	}, [deepSweepEnabled, handleAutoRefresh, isManualRefreshing, isLoadingCards, isLoadingMoreCards, performDeepSweep]);
 
 	useEffect(() => {
-		if (typeof window === "undefined") return;
+		if (typeof window === "undefined" || appModePrefs.fastMode) return;
 
 		const timer = setInterval(() => {
 			void handleAutoRefresh();
 		}, GRID_REFRESH_INTERVAL_MS);
 
 		return () => clearInterval(timer);
-	}, [handleAutoRefresh]);
+	}, [handleAutoRefresh, appModePrefs.fastMode]);
 
 	const handleLoadMoreCards = async () => {
 		if (!geohash || !nextPage || isLoadingMoreCards) return;
@@ -2269,7 +2285,9 @@ export function GridPage() {
 							}
 							localNicknamesByProfileId={localNicknamesByProfileId}
 							provenanceByProfileId={provenanceByProfileId}
-							showCrossAccountProvenance={uiPrefs.showGridCrossAccountProvenance}
+							showCrossAccountProvenance={
+								appModePrefs.masterArchiveEnabled && uiPrefs.showGridCrossAccountProvenance
+							}
 							enableFloatingMiniChat={uiPrefs.enableFloatingMiniChat}
 							accountMetaMap={accountMetaMap}
 							onSelectProfile={handleSelectProfile}
@@ -2327,8 +2345,14 @@ export function GridPage() {
 				localNickname={selectedProfileLocalNickname}
 				genderOptions={genderOptions}
 				pronounOptions={pronounOptions}
-				provenance={activeProfileId ? provenanceByProfileId[activeProfileId] ?? null : null}
-				showCrossAccountProvenance={uiPrefs.showGridCrossAccountProvenance}
+				provenance={
+					appModePrefs.masterArchiveEnabled && activeProfileId
+						? provenanceByProfileId[activeProfileId] ?? null
+						: null
+				}
+				showCrossAccountProvenance={
+					appModePrefs.masterArchiveEnabled && uiPrefs.showGridCrossAccountProvenance
+				}
 				enableFloatingMiniChat={uiPrefs.enableFloatingMiniChat}
 				accountMetaMap={accountMetaMap}
 				onOpenMiniChat={handleOpenMiniChat}
@@ -2458,7 +2482,11 @@ export function GridPage() {
 						targetPhotoUrl={targetPhoto}
 						initialAccountId={miniChatTarget.accountId}
 						activeUserId={userId}
-						provenance={provenanceByProfileId[miniChatTarget.profileId] ?? null}
+						provenance={
+							appModePrefs.masterArchiveEnabled
+								? provenanceByProfileId[miniChatTarget.profileId] ?? null
+								: null
+						}
 						accountMetaMap={accountMetaMap}
 						onClose={() => setMiniChatTarget(null)}
 						onOpenProfile={(pid) => handleSelectProfile(pid)}

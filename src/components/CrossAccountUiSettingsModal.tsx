@@ -1,10 +1,55 @@
 import { useEffect } from "react";
-import { MapPin, MessageSquare, RotateCcw, Users, X } from "lucide-react";
+import { Database, MapPin, MessageSquare, RotateCcw, Users, X, Zap } from "lucide-react";
 import { useCrossAccountUiPrefs, type CrossAccountUiPrefs } from "../utils/crossAccountUiPrefs";
+import { useAppModePrefs } from "../utils/appModePrefs";
 
 interface CrossAccountUiSettingsModalProps {
 	isOpen: boolean;
 	onClose: () => void;
+}
+
+interface SwitchRowProps {
+	title: string;
+	description: string;
+	hint?: string;
+	enabled: boolean;
+	icon: typeof MapPin;
+	onToggle: () => void;
+}
+
+function SwitchRow({ title, description, hint, enabled, icon: Icon, onToggle }: SwitchRowProps) {
+	return (
+		<div className="flex items-start gap-3 px-4 py-3.5">
+			<div className="mt-0.5 shrink-0 rounded-xl bg-[var(--surface-2)] p-2 text-[var(--accent)]">
+				<Icon className="h-4 w-4" />
+			</div>
+			<div className="min-w-0 flex-1">
+				<p className="text-sm font-semibold leading-snug">{title}</p>
+				<p className="mt-0.5 text-xs leading-relaxed text-[var(--text-muted)]">
+					{description}
+				</p>
+				{hint && (
+					<p className="mt-1 text-[11px] font-medium text-amber-400">{hint}</p>
+				)}
+			</div>
+			<button
+				type="button"
+				role="switch"
+				aria-checked={enabled}
+				aria-label={title}
+				onClick={onToggle}
+				className={`relative mt-1 inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+					enabled ? "bg-[var(--accent)]" : "bg-[var(--surface-2)]"
+				}`}
+			>
+				<span
+					className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${
+						enabled ? "translate-x-5" : "translate-x-0"
+					}`}
+				/>
+			</button>
+		</div>
+	);
 }
 
 const TOGGLE_ITEMS: Array<{
@@ -41,6 +86,11 @@ export function CrossAccountUiSettingsModal({
 	onClose,
 }: CrossAccountUiSettingsModalProps) {
 	const { prefs, setPref, resetPrefs } = useCrossAccountUiPrefs();
+	const {
+		prefs: appModePrefs,
+		setPref: setAppModePref,
+		resetPrefs: resetAppModePrefs,
+	} = useAppModePrefs();
 
 	useEffect(() => {
 		if (!isOpen) return;
@@ -89,37 +139,39 @@ export function CrossAccountUiSettingsModal({
 					</button>
 				</div>
 
-				<div className="divide-y divide-[var(--border)]">
-					{TOGGLE_ITEMS.map(({ key, title, description, icon: Icon }) => {
+				<div className="max-h-[68dvh] overflow-y-auto divide-y divide-[var(--border)]">
+					<SwitchRow
+						icon={Zap}
+						title="Fast Mode (Refresh on Request)"
+						description="Only refresh the Grid and Messages when opened or manually requested while keeping live WebSocket messages active."
+						enabled={appModePrefs.fastMode}
+						onToggle={() => setAppModePref("fastMode", !appModePrefs.fastMode)}
+					/>
+					<SwitchRow
+						icon={Database}
+						title="Master Archive Profile (master.sqlite3)"
+						description="Mirror data into master.sqlite3, sync on startup, and merge cross-account history, provenance, and global search."
+						enabled={appModePrefs.masterArchiveEnabled}
+						onToggle={() =>
+							setAppModePref("masterArchiveEnabled", !appModePrefs.masterArchiveEnabled)
+						}
+					/>
+					{TOGGLE_ITEMS.map(({ key, title, description, icon }) => {
 						const enabled = prefs[key];
+						const hint =
+							key === "showGridCrossAccountProvenance" && !appModePrefs.masterArchiveEnabled
+								? "Requires Master Archive Profile to be enabled."
+								: undefined;
 						return (
-							<div key={key} className="flex items-start gap-3 px-4 py-3.5">
-								<div className="mt-0.5 shrink-0 rounded-xl bg-[var(--surface-2)] p-2 text-[var(--accent)]">
-									<Icon className="h-4 w-4" />
-								</div>
-								<div className="min-w-0 flex-1">
-									<p className="text-sm font-semibold leading-snug">{title}</p>
-									<p className="mt-0.5 text-xs leading-relaxed text-[var(--text-muted)]">
-										{description}
-									</p>
-								</div>
-								<button
-									type="button"
-									role="switch"
-									aria-checked={enabled}
-									aria-label={title}
-									onClick={() => setPref(key, !enabled)}
-									className={`relative mt-1 inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
-										enabled ? "bg-[var(--accent)]" : "bg-[var(--surface-2)]"
-									}`}
-								>
-									<span
-										className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${
-											enabled ? "translate-x-5" : "translate-x-0"
-										}`}
-									/>
-								</button>
-							</div>
+							<SwitchRow
+								key={key}
+								icon={icon}
+								title={title}
+								description={description}
+								hint={hint}
+								enabled={enabled}
+								onToggle={() => setPref(key, !enabled)}
+							/>
 						);
 					})}
 				</div>
@@ -127,7 +179,10 @@ export function CrossAccountUiSettingsModal({
 				<div className="flex items-center justify-between border-t border-[var(--border)] bg-[var(--surface-2)]/40 px-4 py-3">
 					<button
 						type="button"
-						onClick={resetPrefs}
+						onClick={() => {
+							resetPrefs();
+							resetAppModePrefs();
+						}}
 						className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
 					>
 						<RotateCcw className="h-3.5 w-3.5" />

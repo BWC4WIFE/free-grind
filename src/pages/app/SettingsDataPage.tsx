@@ -22,6 +22,8 @@ import { BackToSettings } from "../../components/BackToSettings";
 import { BackupCategoryPicker } from "../../components/BackupCategoryPicker";
 import { BottomSheet, SheetClose } from "../../components/ui/bottom-sheet";
 import { ConfirmDialog } from "../../components/ui/confirm-dialog";
+import { ToggleRow } from "../../components/ui/toggle-row";
+import { useAppModePrefs } from "../../utils/appModePrefs";
 import { useAuth } from "../../contexts/useAuth";
 import { useDesktopBreakpoint } from "../../hooks/useDesktopBreakpoint";
 import { AndroidFs, AndroidPublicGeneralPurposeDir } from "tauri-plugin-android-fs-api";
@@ -203,6 +205,7 @@ export function SettingsDataPage() {
 	const [isExporting, setIsExporting] = useState(false);
 	const [isImporting, setIsImporting] = useState(false);
 	const [isSyncingMaster, setIsSyncingMaster] = useState(false);
+	const { prefs: appModePrefs, setPref: setAppModePref } = useAppModePrefs();
 	const [isResetting, setIsResetting] = useState(false);
 	const [showResetConfirm, setShowResetConfirm] = useState(false);
 	const fileInputRef = useRef<HTMLInputElement>(null);
@@ -656,9 +659,17 @@ export function SettingsDataPage() {
 	const handleSyncMasterDb = async () => {
 		setIsSyncingMaster(true);
 		try {
+			const enabledOnSync = !appModePrefs.masterArchiveEnabled;
+			if (enabledOnSync) {
+				setAppModePref("masterArchiveEnabled", true);
+			}
 			const res = await syncMasterDatabase();
 			if (res.ok) {
-				toast.success(`Master database (master.sqlite3) synced (${res.rowsImported} rows).`);
+				toast.success(
+					enabledOnSync
+						? `Master Archive enabled and master.sqlite3 synced (${res.rowsImported} rows).`
+						: `Master database (master.sqlite3) synced (${res.rowsImported} rows).`,
+				);
 				if (showDbBrowser) {
 					setLocalDbs(await listLocalDatabases());
 				}
@@ -1071,6 +1082,21 @@ export function SettingsDataPage() {
 									<Download className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-50" />
 								)}
 							</button>
+							<ToggleRow
+								id="data-master-archive"
+								highlighted={highlightId === "data-master-archive"}
+								icon={<Database className="h-5 w-5" />}
+								iconClass="bg-purple-500/15 text-purple-400"
+								label={t("data_backup.master_archive_toggle", {
+									defaultValue: "Master Archive Profile (master.sqlite3)",
+								})}
+								description={t("data_backup.master_archive_toggle_desc", {
+									defaultValue:
+										"Mirror account data into master.sqlite3 on writes, sync on startup, and merge cross-account profiles, chats, and search.",
+								})}
+								checked={appModePrefs.masterArchiveEnabled}
+								onChange={(checked) => setAppModePref("masterArchiveEnabled", checked)}
+							/>
 							<button
 								type="button"
 								onClick={() => void handleSyncMasterDb()}

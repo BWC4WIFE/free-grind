@@ -17,7 +17,12 @@ import {
 	type SavedAccountMeta,
 } from "./auth-context";
 import { appLog } from "../utils/logger";
-import { setActiveChatDbUser, migrateLegacySettingsIfNeeded, invalidateKnownProfileDirectoryCache } from "../services/chatDb";
+import {
+	closeMasterDbIfOpen,
+	invalidateKnownProfileDirectoryCache,
+	migrateLegacySettingsIfNeeded,
+	setActiveChatDbUser,
+} from "../services/chatDb";
 import { syncMasterDatabase } from "../services/backupRestore";
 import { setActiveInterestStoreUser } from "../services/interestViewsStore";
 import { clearAllCaches } from "../pages/app/gridpage/cache";
@@ -28,6 +33,11 @@ import { loadSeenCache, resetSeenCache } from "../services/seenStore";
 import { runInboxSync } from "../services/inboxSync";
 import { runTapsAutomationSync } from "../services/tapsSync";
 import { syncSavedPhrasesFromServer } from "../services/savedPhrases";
+import {
+	isFastModeEnabled,
+	isMasterArchiveEnabled,
+	useAppModePrefs,
+} from "../utils/appModePrefs";
 
 const AUTH_USER_ID_STORAGE_KEY = "fg-user-id";
 const PUSH_TOKEN_STORAGE_KEY = "fg-fcm-token";
@@ -100,6 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 	const apiFunctions = useApiFunctions();
 	const queryClient = useQueryClient();
 	const [savedAccounts, setSavedAccounts] = useState<SavedAccountMeta[]>([]);
+	const { prefs: appModePrefs } = useAppModePrefs();
 	// undefined = not yet resolved once; distinguishes "app boot" (nothing to
 	// clear, just point the chat db at whatever account is already logged
 	// in) from an actual account change (switch/logout) afterwards.
@@ -111,6 +122,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		currentUserIdRef.current = state.userId;
 	}, [state.userId]);
+
+	const prevMasterArchiveRef = useRef(appModePrefs.masterArchiveEnabled);
+	useEffect(() => {
+		const prev = prevMasterArchiveRef.current;
+		prevMasterArchiveRef.current = appModePrefs.masterArchiveEnabled;
+		if (prev === appModePrefs.masterArchiveEnabled) return;
+
+		if (!appModePrefs.masterArchiveEnabled) {
+			hasSyncedMasterDbThisLaunch = false;
+			void closeMasterDbIfOpen();
+			return;
+		}
+
+		invalidateKnownProfileDirectoryCache();
+		if (state.userId != null && !hasSyncedMasterDbThisLaunch) {
+			hasSyncedMasterDbThisLaunch = true;
+			void syncMasterDatabase()
+				.then(() => {
+					invalidateKnownProfileDirectoryCache();
+				})
+				.catch((err) => appLog.warn("[master-db] sync failed after enable", err));
+		}
+	}, [appModePrefs.masterArchiveEnabled, state.userId]);
+
+	const prevFastModeRef = useRef(appModePrefs.fastMode);
+	useEffect(() => {
+		const prev = prevFastModeRef.current;
+		prevFastModeRef.current = appModePrefs.fastMode;
+		if (prev && !appModePrefs.fastMode && state.userId != null && state.settingsReady) {
+			const userId = state.userId;
+			void runInboxSync(apiFunctions, userId, () => currentUserIdRef.current === userId);
+			void runTapsAutomationSync(apiFunctions, () => currentUserIdRef.current === userId);
+		}
+	}, [appModePrefs.fastMode, state.userId, state.settingsReady, apiFunctions]);
 
 	const refreshSavedAccounts = async () => {
 		try {
@@ -474,9 +519,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			// run per profile walks the whole inbox — every run after that
 			// stops as soon as it hits unchanged conversations (see
 			// inboxSync.ts).
+			const fastMode = isFastModeEnabled();
+			const masterArchive = isMasterArchiveEnabled();
 			if (state.userId != null) {
 				const userId = state.userId;
-				void runInboxSync(apiFunctions, userId, () => currentUserIdRef.current === userId);
+				if (!fastMode) {
+					void runInboxSync(apiFunctions, userId, () => currentUserIdRef.current === userId);
+				}
 				// Fire-and-forget: pulls this account's saved phrases from Grindr and
 				// unions them into the local list, but only the very first time this
 				// runs for this profile (see syncSavedPhrasesFromServer) — otherwise a
@@ -493,7 +542,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 				// against the "tap_received" automation trigger — guarded the same
 				// way, and safe to start before the automation cache below finishes
 				// loading (runAutomationRulesForSender no-ops until it has).
-				void runTapsAutomationSync(apiFunctions, () => currentUserIdRef.current === userId);
+				if (!fastMode) {
+					void runTapsAutomationSync(apiFunctions, () => currentUserIdRef.current === userId);
+				}
 			}
 
 			await Promise.all([
@@ -502,9 +553,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 				loadPrivacyCache(),
 				loadSeenCache(),
 			]);
-			if (state.userId != null && !hasSyncedMasterDbThisLaunch) {
+			if (state.userId != null && masterArchive && !hasSyncedMasterDbThisLaunch) {
 				hasSyncedMasterDbThisLaunch = true;
 				window.setTimeout(() => {
+					if (!isMasterArchiveEnabled()) return;
 					void syncMasterDatabase()
 						.then(() => {
 							invalidateKnownProfileDirectoryCache();

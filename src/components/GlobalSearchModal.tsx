@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Album, Loader2, MapPin, MessageCircle, Search, StickyNote, User, X } from "lucide-react";
+import { Album, Database, Loader2, MapPin, MessageCircle, Search, StickyNote, User, X } from "lucide-react";
 import { globalSearchMaster, type GlobalSearchResultItem } from "../services/backupRestore";
 import { formatRelativeTime } from "../utils/relativeTime";
+import { useAppModePrefs } from "../utils/appModePrefs";
 
 interface GlobalSearchModalProps {
 	isOpen: boolean;
@@ -11,6 +12,7 @@ interface GlobalSearchModalProps {
 
 export function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModalProps) {
 	const navigate = useNavigate();
+	const { prefs: appModePrefs, setPref: setAppModePref } = useAppModePrefs();
 	const [query, setQuery] = useState("");
 	const [results, setResults] = useState<GlobalSearchResultItem[]>([]);
 	const [isSearching, setIsSearching] = useState(false);
@@ -29,7 +31,11 @@ export function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModalProps) {
 	}, [isOpen, onClose]);
 
 	useEffect(() => {
-		if (!isOpen) return;
+		if (!isOpen || !appModePrefs.masterArchiveEnabled) {
+			setResults([]);
+			setIsSearching(false);
+			return;
+		}
 		const trimmed = query.trim();
 		if (trimmed.length < 2) {
 			setResults([]);
@@ -60,7 +66,7 @@ export function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModalProps) {
 			cancelled = true;
 			window.clearTimeout(timer);
 		};
-	}, [isOpen, query]);
+	}, [isOpen, query, appModePrefs.masterArchiveEnabled]);
 
 	if (!isOpen) return null;
 
@@ -140,7 +146,21 @@ export function GlobalSearchModal({ isOpen, onClose }: GlobalSearchModalProps) {
 				</div>
 
 				<div className="max-h-[60dvh] overflow-y-auto divide-y divide-[var(--border)]">
-					{query.trim().length < 2 ? (
+					{!appModePrefs.masterArchiveEnabled ? (
+						<div className="flex flex-col items-center gap-3 px-4 py-8 text-center">
+							<Database className="h-6 w-6 text-purple-400" />
+							<p className="max-w-sm text-xs leading-relaxed text-[var(--text-muted)]">
+								Master Archive Profile (master.sqlite3) is currently turned off. Enable it to search profiles, messages, notes, locations, and albums across accounts.
+							</p>
+							<button
+								type="button"
+								onClick={() => setAppModePref("masterArchiveEnabled", true)}
+								className="btn-accent px-3.5 py-1.5 text-xs font-semibold"
+							>
+								Enable Master Archive
+							</button>
+						</div>
+					) : query.trim().length < 2 ? (
 						<p className="px-4 py-8 text-center text-xs text-[var(--text-muted)]">
 							Type at least 2 characters to search across all accounts in master.sqlite3. (Shortcut: Ctrl+K)
 						</p>

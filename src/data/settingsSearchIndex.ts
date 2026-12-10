@@ -6,6 +6,7 @@ import {
 	CalendarDays,
 	CheckCheck,
 	ClipboardList,
+	Database,
 	DatabaseBackup,
 	Eye,
 	EyeOff,
@@ -38,6 +39,7 @@ import {
 	UserCircle,
 	UserX,
 	Workflow,
+	Zap,
 	type LucideIcon,
 } from "lucide-react";
 import { useMemo } from "react";
@@ -172,6 +174,34 @@ export function useSettingsSearchIndex(): SettingsSearchEntry[] {
 			section: "Customizability",
 			icon: SlidersHorizontal,
 			iconClass: "bg-slate-500/15 text-slate-400",
+		},
+		{
+			id: "behavior-fast-mode",
+			route: "/settings/behavior",
+			anchor: "behavior-fast-mode",
+			label: t("behavior.fast_mode", { defaultValue: "Fast Mode (Refresh on Request)" }),
+			description: t("behavior.fast_mode_desc", {
+				defaultValue:
+					"Only refresh the Grid and Messages when you open, pull down, or tap Refresh while keeping live WebSocket messages active.",
+			}),
+			section: "Behavior",
+			icon: Zap,
+			iconClass: "bg-emerald-500/15 text-emerald-400",
+		},
+		{
+			id: "behavior-master-archive",
+			route: "/settings/behavior",
+			anchor: "behavior-master-archive",
+			label: t("behavior.master_archive", {
+				defaultValue: "Master Archive Profile (master.sqlite3)",
+			}),
+			description: t("behavior.master_archive_desc", {
+				defaultValue:
+					"Consolidate profiles, chats, albums, and snapshots across accounts into master.sqlite3.",
+			}),
+			section: "Behavior",
+			icon: Database,
+			iconClass: "bg-purple-500/15 text-purple-400",
 		},
 		{
 			id: "behavior-confirm-block",

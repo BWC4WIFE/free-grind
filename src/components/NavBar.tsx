@@ -20,6 +20,7 @@ import { CHAT_REALTIME_EVENT } from "./ChatRealtimeBridge";
 import { messageSchema, type Message } from "../types/messages";
 import type { RealtimeEnvelope } from "../types/chat-realtime";
 import { useInterestData } from "../hooks/queries/useInterestQueries";
+import { useAppModePrefs } from "../utils/appModePrefs";
 
 /**
  * Extracts and validates chat messages from a variety of possible realtime envelope formats.
@@ -70,6 +71,7 @@ export function NavBar() {
 	const { userId } = useAuth();
 	const { data: interestData } = useInterestData();
 	const { isExploreActive } = useExploreMode();
+	const { prefs: appModePrefs } = useAppModePrefs();
 
 	const pathRef = useRef(location.pathname);
 	useEffect(() => {
@@ -207,8 +209,11 @@ export function NavBar() {
 		};
 
 		void refreshInboxState();
-		// Background safety poll to catch updates from other devices/stale socket
-		const intervalId = window.setInterval(refreshInboxState, 60_000);
+		const fastMode = appModePrefs.fastMode;
+		// Background safety poll to catch updates from other devices/stale socket (disabled in Fast Mode).
+		const intervalId = fastMode
+			? null
+			: window.setInterval(refreshInboxState, 60_000);
 
 		const handleRealtime = (event: Event) => {
 			const isAtInbox = pathRef.current.startsWith("/chat") || pathRef.current === "/settings/shared-albums";
@@ -246,7 +251,7 @@ export function NavBar() {
 		const onSeen = () => setInboxUnseen(false);
 
 		const onVisibilityChange = () => {
-			if (!document.hidden) {
+			if (!fastMode && !document.hidden) {
 				void refreshInboxState();
 			}
 		};
@@ -257,12 +262,14 @@ export function NavBar() {
 
 		return () => {
 			cancelled = true;
-			window.clearInterval(intervalId);
+			if (intervalId !== null) {
+				window.clearInterval(intervalId);
+			}
 			window.removeEventListener(CHAT_REALTIME_EVENT, handleRealtime as EventListener);
 			window.removeEventListener(INBOX_SEEN_EVENT, onSeen as EventListener);
 			window.removeEventListener("visibilitychange", onVisibilityChange);
 		};
-	}, [apiFunctions, userId]);
+	}, [apiFunctions, userId, appModePrefs.fastMode]);
 
 	// Clear the inbox dot immediately when navigating to the chat section or shared albums
 	useEffect(() => {
