@@ -1,5 +1,6 @@
 import { ChevronRight, Download } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 import { processDismissCountdown, writeDismissedFlag } from "../utils/appStartDismissCountdown";
 
 const DEFAULT_RELEASES_URL = "https://github.com/imaoreo/free-grind/releases";
@@ -91,6 +92,7 @@ export function OutdatedVersionPromptView({
 	releaseInfo: ReleaseInfo;
 	onDismiss: () => void;
 }) {
+	const { t } = useTranslation();
 	return (
 		<div className="fs-card-outer fs-card-overlay z-[110] no-touch-callout">
 			<div className="fs-card-inner fs-card-lg flex flex-col">
@@ -104,13 +106,21 @@ export function OutdatedVersionPromptView({
 					<div className="mb-6 flex h-20 w-20 items-center justify-center rounded-2xl bg-[var(--surface-2)] border border-[var(--border)]">
 						<Download className="h-9 w-9 text-[var(--accent)]" />
 					</div>
-					<h1 className="text-2xl font-bold text-[var(--text)]">Update Available</h1>
+					<h1 className="text-2xl font-bold text-[var(--text)]">
+						{t("outdated_version.title", { defaultValue: "Update Available" })}
+					</h1>
 					<div className="flex flex-col items-center overflow-hidden">
 						<p className="mt-2 max-w-xs text-sm leading-relaxed text-[var(--text-muted)]">
-							You're using Free Grind {appVersion}, which is outdated.
+							{t("outdated_version.current", {
+								version: appVersion,
+								defaultValue: "You're using Free Grind {{version}}, which is outdated.",
+							})}
 						</p>
 						<p className="mt-2 max-w-xs text-sm leading-relaxed text-[var(--text-muted)]">
-							The latest version is {releaseInfo.latestVersion}.
+							{t("outdated_version.latest", {
+								latestVersion: releaseInfo.latestVersion,
+								defaultValue: "The latest version is {{latestVersion}}.",
+							})}
 						</p>
 					</div>
 				</div>
@@ -125,7 +135,10 @@ export function OutdatedVersionPromptView({
 						rel="noreferrer"
 						className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-3.5 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110"
 					>
-						Get {releaseInfo.latestVersion}
+						{t("outdated_version.get_version", {
+							version: releaseInfo.latestVersion,
+							defaultValue: "Get {{version}}",
+						})}
 						<ChevronRight className="h-4 w-4" />
 					</a>
 					<button
@@ -133,7 +146,7 @@ export function OutdatedVersionPromptView({
 						onClick={onDismiss}
 						className="w-full rounded-xl py-3 text-sm font-medium text-[var(--text-muted)] transition hover:text-[var(--text)]"
 					>
-						Dismiss
+						{t("outdated_version.dismiss", { defaultValue: "Dismiss" })}
 					</button>
 				</div>
 			</div>

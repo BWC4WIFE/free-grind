@@ -1921,40 +1921,59 @@ export function SettingsPage() {
 									</div>
 									<div className="grid gap-3 min-w-0 flex-1">
 										<div className="grid grid-cols-[1fr_auto] gap-x-3">
-											<p className="text-sm font-semibold leading-snug">Fingerprint Check</p>
+											<p className="text-sm font-semibold leading-snug">
+												{t("settings.fingerprint_check.title", { defaultValue: "Fingerprint Check" })}
+											</p>
 											<div className="row-span-2 flex items-start">
 												<Button type="button" disabled={fingerprintCheck.loading} onClick={() => void fingerprintCheck.checkFingerprint()}>
-													Check
+													{t("settings.fingerprint_check.button", { defaultValue: "Check" })}
 												</Button>
 											</div>
-											<p className="mt-0.5 text-xs text-[var(--text-muted)]">Verify your HTTP/TLS fingerprint matches OkHttp configuration.</p>
+											<p className="mt-0.5 text-xs text-[var(--text-muted)]">
+												{t("settings.fingerprint_check.description", {
+													defaultValue: "Verify your HTTP/TLS fingerprint matches OkHttp configuration.",
+												})}
+											</p>
 										</div>
 										{fingerprintCheck.result && (
 											<div className="grid gap-2">
 												<div className="rounded-lg bg-[var(--surface-2)] px-3 py-2">
 													<div className="mb-1 flex items-center justify-between gap-2">
-														<p className="text-xs text-[var(--text-muted)]">JA3 Hash</p>
+														<p className="text-xs text-[var(--text-muted)]">
+															{t("settings.fingerprint_check.ja3_hash", { defaultValue: "JA3 Hash" })}
+														</p>
 														<span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${fingerprintCheck.result.ja3_match ? "bg-green-500/20 text-green-400" : "bg-red-500/20 text-red-400"}`}>
-															{fingerprintCheck.result.ja3_match ? "✓ Match" : "✗ Mismatch"}
+															{fingerprintCheck.result.ja3_match
+																? t("settings.fingerprint_check.match", { defaultValue: "✓ Match" })
+																: t("settings.fingerprint_check.mismatch", { defaultValue: "✗ Mismatch" })}
 														</span>
 													</div>
 													<p className="break-all font-mono text-xs">{fingerprintCheck.result.ja3_hash}</p>
 												</div>
 												<div className="rounded-lg bg-[var(--surface-2)] px-3 py-2">
 													<div className="mb-1 flex items-center justify-between gap-2">
-														<p className="text-xs text-[var(--text-muted)]">Akamai Fingerprint</p>
+														<p className="text-xs text-[var(--text-muted)]">
+															{t("settings.fingerprint_check.akamai", { defaultValue: "Akamai Fingerprint" })}
+														</p>
 														<span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${fingerprintCheck.result.akamai_match ? "bg-green-500/20 text-green-400" : "bg-red-500/20 text-red-400"}`}>
-															{fingerprintCheck.result.akamai_match ? "✓ Match" : "✗ Mismatch"}
+															{fingerprintCheck.result.akamai_match
+																? t("settings.fingerprint_check.match", { defaultValue: "✓ Match" })
+																: t("settings.fingerprint_check.mismatch", { defaultValue: "✗ Mismatch" })}
 														</span>
 													</div>
 													<p className="break-all font-mono text-xs">{fingerprintCheck.result.akamai_fingerprint}</p>
 												</div>
-												<p className="text-xs text-[var(--text-muted)]">HTTP Version <span className="font-mono text-[var(--text)]">{fingerprintCheck.result.http_version}</span></p>
+												<p className="text-xs text-[var(--text-muted)]">
+													{t("settings.fingerprint_check.http_version", { defaultValue: "HTTP Version" })}{" "}
+													<span className="font-mono text-[var(--text)]">{fingerprintCheck.result.http_version}</span>
+												</p>
 											</div>
 										)}
 										{fingerprintCheck.error && (
 											<div className="rounded-lg bg-yellow-500/10 border border-yellow-500/30 px-3 py-2 text-sm text-yellow-400">
-												<p className="font-medium mb-0.5">Fingerprint check failed</p>
+												<p className="font-medium mb-0.5">
+													{t("settings.fingerprint_check.failed", { defaultValue: "Fingerprint check failed" })}
+												</p>
 												<p className="text-xs opacity-80">{fingerprintCheck.error}</p>
 											</div>
 										)}

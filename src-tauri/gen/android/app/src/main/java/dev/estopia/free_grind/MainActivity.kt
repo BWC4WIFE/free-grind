@@ -568,12 +568,15 @@ class MainActivity : TauriActivity() {
 
     @JavascriptInterface
     fun checkNotificationPermission(): Boolean {
+      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      if (!nm.areNotificationsEnabled()) {
+        return false
+      }
       return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
           android.content.pm.PackageManager.PERMISSION_GRANTED
       } else {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.areNotificationsEnabled()
+        true
       }
     }
 
@@ -690,7 +693,7 @@ class MainActivity : TauriActivity() {
       webView.evaluateJavascript(script) { result ->
         Log.d("FCM", "WebView token dispatch callback result=$result")
         val shouldRetry = result.contains("retry")
-        if (shouldRetry && attempt < 12) {
+        if (shouldRetry && attempt < 50) {
           mainHandler.postDelayed({
             dispatchFcmTokenToWebview(token, attempt + 1)
           }, 400)
@@ -831,15 +834,8 @@ class MainActivity : TauriActivity() {
     cancelChatNotification(conversationId)
   }
 
-  // Cancels using the exact (tag, id) pair NotificationPoster.postNotification
-  // used to post — notify()/cancel() only match a notification when both
-  // agree, so this must stay in sync with resolveNotificationKey there.
   private fun cancelChatNotification(conversationId: String) {
-    val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-    notificationManager.cancel(
-      NotificationPoster.chatNotificationTag(conversationId),
-      NotificationPoster.NOTIFICATION_INSTANCE_ID,
-    )
+    NotificationPoster.cancelChatNotification(this, conversationId)
   }
 
   private fun toOpenedPushPayload(payloadJson: String): String {
@@ -883,7 +879,7 @@ class MainActivity : TauriActivity() {
       webView.evaluateJavascript(script) { result ->
         Log.d("FCM", "WebView push payload dispatch callback result=$result")
         val shouldRetry = result.contains("retry")
-        if (shouldRetry && attempt < 12) {
+        if (shouldRetry && attempt < 50) {
           mainHandler.postDelayed({
             dispatchPushNotificationToWebview(payloadJson, attempt + 1)
           }, 400)

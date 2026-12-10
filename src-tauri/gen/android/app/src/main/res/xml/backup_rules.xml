@@ -4,6 +4,4 @@
     <include domain="sharedpref" path="." />
     <include domain="file" path="." />
     <include domain="root" path="app_webview" />
-    <exclude domain="root" path="cache" />
-    <exclude domain="root" path="code_cache" />
 </full-backup-content>

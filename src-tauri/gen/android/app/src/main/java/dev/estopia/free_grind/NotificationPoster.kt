@@ -39,6 +39,8 @@ object NotificationPoster {
     // cancel using the same (tag, id) pair this class posts with.
     const val NOTIFICATION_INSTANCE_ID = 1
     private const val DEDUP_WINDOW_MS = 45_000L
+    private const val MAX_CONVERSATION_LINES = 5
+    private const val EXTRA_SENDER_ID = "dev.estopia.free_grind.extra.SENDER_ID"
 
     private val recentlyNotifiedKeys = mutableMapOf<String, Long>()
     // Caches decoded sender avatars so repeated notifications from the same
@@ -149,9 +151,10 @@ object NotificationPoster {
             senderName = title,
             rawData = rawData,
         )
+        val dedupeKey = "$notificationKey:${text.lowercase()}"
 
-        if (shouldSuppressAsDuplicate(notificationKey)) {
-            Log.d("FCM", "Suppressing notification (already shown via other channel) key=$notificationKey")
+        if (shouldSuppressAsDuplicate(dedupeKey)) {
+            Log.d("FCM", "Suppressing notification (already shown via other channel) key=$dedupeKey")
             return
         }
 
@@ -205,9 +208,11 @@ object NotificationPoster {
         )
 
         val actionStr = payload.optString("action").ifBlank { null }
+        val senderId = normalizeNullableString(payload.optString("senderId"))
+            ?: extractSenderStableId(rawData)
 
         val intent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (actionStr != null) {
                 putExtra("action", actionStr)
             }
@@ -241,9 +246,14 @@ object NotificationPoster {
                 .setBigContentTitle(title)
                 .setSummaryText(text)
         } else {
-            NotificationCompat.MessagingStyle(me)
-                .addMessage(text, System.currentTimeMillis(), sender)
-                .setConversationTitle(if (isTap) "Taps" else null)
+            buildConversationStyle(
+                notificationManager = notificationManager,
+                notificationKey = notificationKey,
+                me = me,
+                sender = sender,
+                text = text,
+                isTap = isTap,
+            )
         }
 
         val builder = NotificationCompat.Builder(context, channelId)
@@ -262,6 +272,10 @@ object NotificationPoster {
             .setTicker(text)
             .setSound(soundUri)
             .setStyle(style)
+
+        if (!senderId.isNullOrBlank()) {
+            builder.addExtras(android.os.Bundle().apply { putString(EXTRA_SENDER_ID, senderId) })
+        }
 
         if (previewBitmap != null) {
             // BigPictureStyle doesn't infer the collapsed title/text from a
@@ -499,8 +513,50 @@ object NotificationPoster {
     }
 
     // Same tag format used when posting (resolveNotificationKey) and when
-    // cancelling (MainActivity) — kept in one place so the two can't drift.
+    // cancelling (MainActivity / FreeGrindFirebaseMessagingService) — kept in
+    // one place so the two can't drift.
     fun chatNotificationTag(conversationId: String): String = "chat:$conversationId"
+
+    fun cancelChatNotification(context: Context, conversationId: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(chatNotificationTag(conversationId), NOTIFICATION_INSTANCE_ID)
+    }
+
+    fun cancelNotificationsForSenders(context: Context, senderIds: Set<String>) {
+        if (senderIds.isEmpty()) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        for (active in nm.activeNotifications) {
+            val sid = active.notification.extras?.getString(EXTRA_SENDER_ID)
+            if (sid != null && sid in senderIds) {
+                nm.cancel(active.tag, active.id)
+            }
+        }
+    }
+
+    private fun buildConversationStyle(
+        notificationManager: NotificationManager,
+        notificationKey: String,
+        me: Person,
+        sender: Person,
+        text: String,
+        isTap: Boolean,
+    ): NotificationCompat.MessagingStyle {
+        val style = NotificationCompat.MessagingStyle(me)
+            .setConversationTitle(if (isTap) "Taps" else null)
+        if (!isTap) {
+            val existing = notificationManager.activeNotifications.firstOrNull {
+                it.tag == notificationKey && it.id == NOTIFICATION_INSTANCE_ID
+            }
+            val prior = existing?.notification?.let {
+                NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it)
+            }
+            prior?.messages?.takeLast(MAX_CONVERSATION_LINES - 1)?.forEach { msg ->
+                style.addMessage(msg)
+            }
+        }
+        style.addMessage(text, System.currentTimeMillis(), sender)
+        return style
+    }
 
     fun normalizeNullableString(value: String?): String? {
         val trimmed = value?.trim().orEmpty()

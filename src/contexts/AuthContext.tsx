@@ -646,12 +646,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 				return;
 			}
 
+			const syncMarker = `${token}::${state.userId}`;
+			if (window.localStorage.getItem(PUSH_TOKEN_SYNCED_STORAGE_KEY) === syncMarker) {
+				appLog.debug("[PUSH_SYNC] Push token already synced for current user");
+				return;
+			}
+
 			appLog.debug("[PUSH_SYNC] Syncing FCM token to Grindr");
 			void callMethod("sync_push_token", { token })
 				.then(() => {
 					window.localStorage.setItem(
 						PUSH_TOKEN_SYNCED_STORAGE_KEY,
-						`${token}::${state.userId}`,
+						syncMarker,
 					);
 					appLog.debug("[PUSH_SYNC] Push token sync succeeded");
 				})

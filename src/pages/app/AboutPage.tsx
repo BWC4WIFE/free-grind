@@ -42,7 +42,9 @@ export function AboutPage() {
 			if (nextMode) {
 				triggerSinModeUnlock();
 			} else {
-				toast.success("Developer Mode disabled");
+				toast.success(
+					t("about_page.dev_mode_disabled", { defaultValue: "Developer Mode disabled" }),
+				);
 			}
 			setDevTapCount(0);
 			setLastDevTapAt(0);
@@ -51,7 +53,15 @@ export function AboutPage() {
 
 		if (remaining <= 3) {
 			toast(
-				`Tap ${remaining} more ${remaining === 1 ? "time" : "times"} to ${developerMode ? "disable" : "enable"} Developer Mode`,
+				developerMode
+					? t("about_page.dev_mode_tap_disable", {
+							count: remaining,
+							defaultValue: "Tap {{count}} more time(s) to disable Developer Mode",
+						})
+					: t("about_page.dev_mode_tap_enable", {
+							count: remaining,
+							defaultValue: "Tap {{count}} more time(s) to enable Developer Mode",
+						}),
 			);
 		}
 	};

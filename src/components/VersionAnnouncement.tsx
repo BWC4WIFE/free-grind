@@ -1,5 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { VersionAnnouncement as VersionAnnouncementData } from "../data/versionAnnouncements";
 import logo from "../images/freegrind-logo.webp";
 
@@ -32,12 +33,14 @@ function Dots({ total, current }: { total: number; current: number }) {
 export function VersionAnnouncement({
 	announcement,
 	onClose,
-	buttonLabel = "Got it",
+	buttonLabel,
 }: {
 	announcement: VersionAnnouncementData;
 	onClose: () => void;
 	buttonLabel?: string;
 }) {
+	const { t } = useTranslation();
+	const resolvedButtonLabel = buttonLabel ?? t("common.got_it", { defaultValue: "Got it" });
 	// -1 = intro page (headline/version), 0..items.length-1 = one item per page
 	const [step, setStep] = useState(-1);
 
@@ -81,7 +84,10 @@ export function VersionAnnouncement({
 						<img src={logo} alt="" className="mb-6 h-16 w-16 rounded-2xl object-cover" />
 						<h1 className="text-2xl font-bold text-[var(--text)]">{announcement.headline}</h1>
 						<p className="mt-2 max-w-xs text-sm leading-relaxed text-[var(--text-muted)]">
-							Version {announcement.version}
+							{t("version_announcement.version_label", {
+								version: announcement.version,
+								defaultValue: "Version {{version}}",
+							})}
 						</p>
 					</div>
 				) : (
@@ -107,7 +113,7 @@ export function VersionAnnouncement({
 						onClick={handleAdvance}
 						className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-3.5 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110"
 					>
-						{!isIntro && isLastItem ? buttonLabel : "Continue"}
+						{!isIntro && isLastItem ? resolvedButtonLabel : t("common.continue", { defaultValue: "Continue" })}
 						<ChevronRight className="h-4 w-4" />
 					</button>
 					{!isFinalPage && (
@@ -116,7 +122,7 @@ export function VersionAnnouncement({
 							onClick={onClose}
 							className="w-full rounded-xl py-3 text-sm font-medium text-[var(--text-muted)] transition hover:text-[var(--text)]"
 						>
-							Skip
+							{t("common.skip", { defaultValue: "Skip" })}
 						</button>
 					)}
 				</div>

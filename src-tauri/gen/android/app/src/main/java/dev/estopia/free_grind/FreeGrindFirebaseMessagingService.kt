@@ -29,6 +29,22 @@ class FreeGrindFirebaseMessagingService : FirebaseMessagingService() {
 
     private fun handleDataPayload(data: Map<String, String>) {
         try {
+            if (isCampaignPayload(data)) {
+                Log.d("FCM", "Ignoring campaign/tracking push payload")
+                return
+            }
+
+            val deeplinkAction = data["action"]?.trim().orEmpty()
+            val actionTarget = deeplinkAction.substringBefore('?').trimEnd('/').lowercase()
+            if (actionTarget == "grindr://clear") {
+                handleClearAction(deeplinkAction)
+                return
+            }
+            if (actionTarget == "grindr://unsend" || actionTarget == "grindr://favorite-profile") {
+                Log.d("FCM", "Ignoring non-notifying action target=$actionTarget")
+                return
+            }
+
             val payload = buildPushPayload(data)
             val payloadJson = payload.toString()
             Log.d(
@@ -42,15 +58,62 @@ class FreeGrindFirebaseMessagingService : FirebaseMessagingService() {
         }
     }
 
+    private fun isCampaignPayload(data: Map<String, String>): Boolean {
+        if (data.containsKey("_ab") || data.containsKey("af-uinstall-tracking")) {
+            return true
+        }
+        val campaignKeys = listOf("campaignId", "pinpoint.campaign.campaign_id")
+        return campaignKeys.any { key ->
+            val value = data[key]
+            value != null && value != "_DIRECT"
+        }
+    }
+
+    private fun handleClearAction(action: String) {
+        val conversationId = NotificationPoster.parseConversationAndSenderFromAction(action).first
+            ?: extractQueryParam(action, "conversationId")
+        if (!conversationId.isNullOrBlank()) {
+            Log.d("FCM", "Clearing notification for conversationId=$conversationId")
+            NotificationPoster.cancelChatNotification(this, conversationId)
+            return
+        }
+        val profileIdsRaw = extractQueryParam(action, "profileIds")
+        if (!profileIdsRaw.isNullOrBlank()) {
+            val senderIds = profileIdsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            if (senderIds.isNotEmpty()) {
+                Log.d("FCM", "Clearing notifications for senderIds=$senderIds")
+                NotificationPoster.cancelNotificationsForSenders(this, senderIds)
+            }
+        }
+    }
+
+    private fun extractQueryParam(action: String, name: String): String? {
+        val queryPart = action.substringAfter('?', "")
+        if (queryPart.isEmpty()) return null
+        for (pair in queryPart.split('&')) {
+            if (pair.substringBefore('=') == name) {
+                val raw = pair.substringAfter('=', "")
+                return NotificationPoster.normalizeNullableString(
+                    runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw),
+                )
+            }
+        }
+        return null
+    }
+
     private fun buildPushPayload(data: Map<String, String>): JSONObject {
         val titleStr = data["title"] ?: data["senderDisplayName"]
         val senderName = NotificationPoster.normalizeSenderName(titleStr)
 
         val topBody = data["body"]
         val deeplinkAction = data["action"]
+        val actionTarget = deeplinkAction?.substringBefore('?')?.trimEnd('/')?.lowercase()
+        val rawChannel = data["channel"]
 
-        var isTap = false
-        var messageText = "Sent you a message"
+        var isTap = topBody == "TAP_NOTIFICATION_BODY" ||
+            actionTarget == "grindr://taps-inbox" ||
+            rawChannel == "id_grindr_notifications_channel_tap_v2"
+        var messageText = if (isTap) "Tapped you" else "Sent you a message"
         var conversationId: String? = null
         var senderId: String? = NotificationPoster.normalizeNullableString(data["senderId"])
         var messageType: String? = null
@@ -60,13 +123,27 @@ class FreeGrindFirebaseMessagingService : FirebaseMessagingService() {
         // it shouldn't linger visible in the notification shade.
         var previewImageUrl: String? = null
 
-        if (topBody == "TAP_NOTIFICATION_BODY") {
-            isTap = true
-            messageText = "Tapped you"
-        } else if (topBody != null && topBody.startsWith("CHAT_")) {
-            messageText = "Sent you a message"
-        } else if (!topBody.isNullOrBlank()) {
-            messageText = topBody
+        when (topBody) {
+            "TAP_NOTIFICATION_BODY" -> {
+                isTap = true
+                messageText = "Tapped you"
+            }
+            "CHAT_IMAGE_NOTIFICATION_BODY" -> messageText = "Sent you a picture"
+            "CHAT_LOCATION_NOTIFICATION_BODY" -> messageText = "Sent you their location"
+            "CHAT_GIF_NOTIFICATION_BODY" -> messageText = "Sent you a gif"
+            "CHAT_AUDIO_NOTIFICATION_BODY" -> messageText = "Sent you a voice message"
+            "CHAT_GAYMOJI_NOTIFICATION_BODY" -> messageText = "Sent you a gaymoji"
+            "CHAT_EXPIRING_IMAGE_NOTIFICATION_BODY" -> messageText = "Sent you an expiring picture"
+            "CHAT_VIDEO_NOTIFICATION_BODY" -> messageText = "Sent you a video"
+            "CHAT_ALBUM_NOTIFICATION_BODY" -> messageText = "Shared an album with you"
+            "CHAT_ALBUM_CONTENT_REACTION_NOTIFICATION_BODY" -> messageText = "Liked your album picture"
+            else -> {
+                if (topBody != null && topBody.startsWith("CHAT_")) {
+                    messageText = "Sent you a message"
+                } else if (!topBody.isNullOrBlank()) {
+                    messageText = topBody
+                }
+            }
         }
 
         val messageJsonStr = data["message"]

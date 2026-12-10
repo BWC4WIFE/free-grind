@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
 	readAnalyticsConsentChoice,
 	writeAnalyticsConsentChoice,
 } from "../utils/analyticsConsent";
 
 export function AnalyticsConsentPrompt() {
+	const { t } = useTranslation();
 	const [consentChoice, setConsentChoice] = useState(() =>
 		readAnalyticsConsentChoice(),
 	);
@@ -25,14 +27,18 @@ export function AnalyticsConsentPrompt() {
 		>
 			<div className="surface-card w-full max-w-lg rounded-2xl p-5 sm:p-6">
 				<h2 className="text-lg font-semibold text-[var(--text)] sm:text-xl">
-					Help Improve FreeGrind
+					{t("analytics_consent.title", { defaultValue: "Help Improve FreeGrind" })}
 				</h2>
 				<p className="mt-2 text-sm leading-relaxed text-[var(--text-muted)]">
-					Can we use anonymous analytics to improve the app? This powers finding
-					other FreeGrind users and helps us understand usage trends.
+					{t("analytics_consent.description", {
+						defaultValue:
+							"Can we use anonymous analytics to improve the app? This powers finding other FreeGrind users and helps us understand usage trends.",
+					})}
 				</p>
 				<p className="mt-2 text-xs text-[var(--text-muted)]">
-					No data is saved or tied to your device.
+					{t("analytics_consent.privacy_note", {
+						defaultValue: "No data is saved or tied to your device.",
+					})}
 				</p>
 				<div className="mt-4 flex gap-2">
 					<button
@@ -43,7 +49,7 @@ export function AnalyticsConsentPrompt() {
 						}}
 						className="inline-flex h-10 flex-1 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-4 text-sm font-semibold text-[var(--text)] transition hover:border-[var(--accent)]"
 					>
-						No Thanks
+						{t("analytics_consent.deny", { defaultValue: "No Thanks" })}
 					</button>
 					<button
 						type="button"
@@ -53,7 +59,7 @@ export function AnalyticsConsentPrompt() {
 						}}
 						className="inline-flex h-10 flex-1 items-center justify-center rounded-lg border border-[var(--accent)] bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110"
 					>
-						Allow Analytics
+						{t("analytics_consent.allow", { defaultValue: "Allow Analytics" })}
 					</button>
 				</div>
 			</div>

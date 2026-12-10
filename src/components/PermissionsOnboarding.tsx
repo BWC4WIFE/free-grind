@@ -1,5 +1,7 @@
 import { AlertTriangle, BarChart2, Bell, Camera, Check, ChevronRight, Loader2, MapPin, Mic, Monitor, Moon, Sun, X } from "lucide-react";
+import type { TFunction } from "i18next";
 import { useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
 import {
 	isPermissionGranted,
 	requestPermission,
@@ -62,6 +64,7 @@ function withTimeout<T>(promise: Promise<T>, ms = PERMISSION_TIMEOUT_MS): Promis
 function classifyMediaError(
 	error: unknown,
 	kind: "microphone" | "camera",
+	t: TFunction,
 ): { status: PermissionStatus; detail: string } {
 	const name = error instanceof DOMException ? error.name : null;
 	const message = error instanceof Error ? error.message : String(error);
@@ -74,15 +77,35 @@ function classifyMediaError(
 		lowerMessage.includes("constraint") ||
 		lowerMessage.includes("no device")
 	) {
-		return { status: "unavailable", detail: `No ${kind} found on this device.` };
+		return {
+			status: "unavailable",
+			detail: t(`onboarding.errors.not_found_${kind}`, {
+				defaultValue: `No ${kind} found on this device.`,
+			}),
+		};
 	}
 	if (name === "NotReadableError") {
-		return { status: "unavailable", detail: `${kind === "microphone" ? "Microphone" : "Camera"} is in use by another app.` };
+		return {
+			status: "unavailable",
+			detail: t(`onboarding.errors.in_use_${kind}`, {
+				defaultValue: `${kind === "microphone" ? "Microphone" : "Camera"} is in use by another app.`,
+			}),
+		};
 	}
 	if (name === "NotAllowedError" || name === "SecurityError") {
-		return { status: "denied", detail: "Access was denied." };
+		return {
+			status: "denied",
+			detail: t("onboarding.errors.denied", { defaultValue: "Access was denied." }),
+		};
 	}
-	return { status: "denied", detail: message || `Couldn't access the ${kind}.` };
+	return {
+		status: "denied",
+		detail:
+			message ||
+			t(`onboarding.errors.access_failed_${kind}`, {
+				defaultValue: `Couldn't access the ${kind}.`,
+			}),
+	};
 }
 
 const PERM_STEPS = ["notifications", "location", "microphone", "camera"] as const;
@@ -149,6 +172,7 @@ function StatusBadge({ status, isRequesting }: { status: PermissionStatus; isReq
 }
 
 export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }) {
+	const { t } = useTranslation();
 	const { colorScheme, setPreferences } = usePreferences();
 	const [step, setStep] = useState<Step>("loading");
 
@@ -301,7 +325,7 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 			}
 		} catch (error) {
 			appLog.warn("[Onboarding] Failed to request microphone permission", error);
-			const { status, detail } = classifyMediaError(error, "microphone");
+			const { status, detail } = classifyMediaError(error, "microphone", t);
 			setMicrophoneStatus(status);
 			setMicrophoneDetail(detail);
 		} finally {
@@ -326,7 +350,7 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 			}
 		} catch (error) {
 			appLog.warn("[Onboarding] Failed to request camera permission", error);
-			const { status, detail } = classifyMediaError(error, "camera");
+			const { status, detail } = classifyMediaError(error, "camera", t);
 			setCameraStatus(status);
 			setCameraDetail(detail);
 		} finally {
@@ -360,9 +384,13 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 						}}
 					>
 						<img src={logo} alt="" className="mb-6 h-16 w-16 rounded-2xl object-cover" />
-						<h1 className="text-2xl font-bold text-[var(--text)]">Let's get you set up</h1>
+						<h1 className="text-2xl font-bold text-[var(--text)]">
+							{t("onboarding.welcome.title", { defaultValue: "Let's get you set up" })}
+						</h1>
 						<p className="mt-2 max-w-xs text-sm leading-relaxed text-[var(--text-muted)]">
-							Just a few quick steps to get the most out of Free Grind.
+							{t("onboarding.welcome.subtitle", {
+								defaultValue: "Just a few quick steps to get the most out of Free Grind.",
+							})}
 						</p>
 					</div>
 
@@ -375,7 +403,7 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 							onClick={advance}
 							className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-3.5 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110"
 						>
-							Get Started
+							{t("onboarding.welcome.cta", { defaultValue: "Get Started" })}
 							<ChevronRight className="h-4 w-4" />
 						</button>
 					</div>
@@ -387,9 +415,30 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 	// ── Theme ────────────────────────────────────────────────────────────────
 	if (step === "theme") {
 		const options: { value: ColorScheme; label: string; sub: string; icon: typeof Sun; previewBg: string; previewFg: string }[] = [
-			{ value: "system", label: "System", sub: "Follows your device", icon: Monitor, previewBg: "linear-gradient(135deg, #eceff4 50%, #1f2835 50%)", previewFg: "#96a2b6" },
-			{ value: "light",  label: "Light",  sub: "Always light",        icon: Sun,     previewBg: "#eceff4",  previewFg: "#765900" },
-			{ value: "dark",   label: "Dark",   sub: "Always dark",         icon: Moon,    previewBg: "#1f2835",  previewFg: "#96a2b6" },
+			{
+				value: "system",
+				label: t("onboarding.theme.system", { defaultValue: "System" }),
+				sub: t("onboarding.theme.system_sub", { defaultValue: "Follows your device" }),
+				icon: Monitor,
+				previewBg: "linear-gradient(135deg, #eceff4 50%, #1f2835 50%)",
+				previewFg: "#96a2b6",
+			},
+			{
+				value: "light",
+				label: t("onboarding.theme.light", { defaultValue: "Light" }),
+				sub: t("onboarding.theme.light_sub", { defaultValue: "Always light" }),
+				icon: Sun,
+				previewBg: "#eceff4",
+				previewFg: "#765900",
+			},
+			{
+				value: "dark",
+				label: t("onboarding.theme.dark", { defaultValue: "Dark" }),
+				sub: t("onboarding.theme.dark_sub", { defaultValue: "Always dark" }),
+				icon: Moon,
+				previewBg: "#1f2835",
+				previewFg: "#96a2b6",
+			},
 		];
 		return (
 			<div className="fs-card-outer fs-card-overlay z-[300] no-touch-callout">
@@ -398,8 +447,14 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 
 					<div className="flex flex-1 flex-col justify-center px-6">
 						<div className="mb-7 text-center">
-							<h2 className="text-xl font-bold text-[var(--text)]">Choose Your Theme</h2>
-							<p className="mt-1 text-sm text-[var(--text-muted)]">You can change this anytime in Settings.</p>
+							<h2 className="text-xl font-bold text-[var(--text)]">
+								{t("onboarding.theme.title", { defaultValue: "Choose Your Theme" })}
+							</h2>
+							<p className="mt-1 text-sm text-[var(--text-muted)]">
+								{t("onboarding.theme.subtitle", {
+									defaultValue: "You can change this anytime in Settings.",
+								})}
+							</p>
 						</div>
 
 						<div className="flex flex-col gap-2.5">
@@ -454,7 +509,7 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 							onClick={advance}
 							className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-3.5 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110"
 						>
-							Continue
+							{t("common.continue", { defaultValue: "Continue" })}
 							<ChevronRight className="h-4 w-4" />
 						</button>
 					</div>
@@ -474,10 +529,15 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 						<div className="mb-6 flex h-20 w-20 items-center justify-center rounded-2xl bg-[var(--surface-2)] border border-[var(--border)]">
 							<BarChart2 className="h-9 w-9 text-[var(--accent)]" />
 						</div>
-						<h2 className="text-xl font-bold text-[var(--text)]">Anonymous Analytics</h2>
+						<h2 className="text-xl font-bold text-[var(--text)]">
+							{t("onboarding.analytics.title", { defaultValue: "Anonymous Analytics" })}
+						</h2>
 						<div className="flex h-24 flex-col items-center overflow-hidden">
 							<p className="mt-2 max-w-xs text-sm leading-relaxed text-[var(--text-muted)]">
-								Help us improve Free Grind by sharing anonymous usage data. No personal information is ever collected.
+								{t("onboarding.analytics.description", {
+									defaultValue:
+										"Help us improve Free Grind by sharing anonymous usage data. No personal information is ever collected.",
+								})}
 							</p>
 						</div>
 					</div>
@@ -491,14 +551,14 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 							onClick={() => handleAnalyticsChoice("granted")}
 							className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-3.5 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110"
 						>
-							Allow Analytics
+							{t("analytics_consent.allow", { defaultValue: "Allow Analytics" })}
 						</button>
 						<button
 							type="button"
 							onClick={() => handleAnalyticsChoice("denied")}
 							className="w-full rounded-xl py-3 text-sm font-medium text-[var(--text-muted)] transition hover:text-[var(--text)]"
 						>
-							No Thanks
+							{t("analytics_consent.deny", { defaultValue: "No Thanks" })}
 						</button>
 					</div>
 				</div>
@@ -517,10 +577,15 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 						<div className="mb-6 flex h-20 w-20 items-center justify-center rounded-2xl border border-amber-400/40 bg-amber-400/10">
 							<AlertTriangle className="h-9 w-9 text-amber-500" />
 						</div>
-						<h2 className="text-xl font-bold text-[var(--text)]">Caution</h2>
+						<h2 className="text-xl font-bold text-[var(--text)]">
+							{t("onboarding.scam.title", { defaultValue: "Caution" })}
+						</h2>
 						<div className="flex h-24 flex-col items-center overflow-hidden">
 							<p className="mt-2 max-w-xs text-sm leading-relaxed text-[var(--text-muted)]">
-								Free Grind is free — and always will be. If someone sold you access or is asking you to pay, it's a scam. Don't pay, and report it.
+								{t("onboarding.scam.description", {
+									defaultValue:
+										"Free Grind is free — and always will be. If someone sold you access or is asking you to pay, it's a scam. Don't pay, and report it.",
+								})}
 							</p>
 						</div>
 					</div>
@@ -534,7 +599,7 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 							onClick={handleDone}
 							className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-3.5 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110"
 						>
-							Got it
+							{t("common.got_it", { defaultValue: "Got it" })}
 							<ChevronRight className="h-4 w-4" />
 						</button>
 					</div>
@@ -547,30 +612,42 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 	const permConfig = {
 		notifications: {
 			icon: Bell,
-			title: "Notifications",
-			description: "Stay up to date with new messages, taps, and activity from people nearby.",
+			title: t("onboarding.permissions.notifications.title", { defaultValue: "Notifications" }),
+			description: t("onboarding.permissions.notifications.description", {
+				defaultValue: "Stay up to date with new messages, taps, and activity from people nearby.",
+			}),
+			allowLabel: t("onboarding.permissions.notifications.allow", { defaultValue: "Allow Notifications" }),
 			status: notificationStatus,
 			onRequest: requestNotifications,
 		},
 		location: {
 			icon: MapPin,
-			title: "Location",
-			description: "Discover people near you and appear on the map for others to find you.",
+			title: t("onboarding.permissions.location.title", { defaultValue: "Location" }),
+			description: t("onboarding.permissions.location.description", {
+				defaultValue: "Discover people near you and appear on the map for others to find you.",
+			}),
+			allowLabel: t("onboarding.permissions.location.allow", { defaultValue: "Allow Location" }),
 			status: locationStatus,
 			onRequest: requestLocation,
 		},
 		microphone: {
 			icon: Mic,
-			title: "Microphone",
-			description: "Record and send voice messages in conversations.",
+			title: t("onboarding.permissions.microphone.title", { defaultValue: "Microphone" }),
+			description: t("onboarding.permissions.microphone.description", {
+				defaultValue: "Record and send voice messages in conversations.",
+			}),
+			allowLabel: t("onboarding.permissions.microphone.allow", { defaultValue: "Allow Microphone" }),
 			status: microphoneStatus,
 			detail: microphoneDetail,
 			onRequest: requestMicrophone,
 		},
 		camera: {
 			icon: Camera,
-			title: "Camera",
-			description: "Take photos and videos to share, and use video calls.",
+			title: t("onboarding.permissions.camera.title", { defaultValue: "Camera" }),
+			description: t("onboarding.permissions.camera.description", {
+				defaultValue: "Take photos and videos to share, and use video calls.",
+			}),
+			allowLabel: t("onboarding.permissions.camera.allow", { defaultValue: "Allow Camera" }),
 			status: cameraStatus,
 			detail: cameraDetail,
 			onRequest: requestCamera,
@@ -610,7 +687,9 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 
 						{(status === "denied" || status === "unavailable") && (
 							<p className="mt-2 text-xs text-[var(--text-muted)]">
-								You can enable this in Settings later.
+								{t("onboarding.permissions.enable_later", {
+									defaultValue: "You can enable this in Settings later.",
+								})}
 							</p>
 						)}
 					</div>
@@ -627,11 +706,17 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 						className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-3.5 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110 disabled:opacity-60"
 					>
 						{settled ? (
-							<>Continue <ChevronRight className="h-4 w-4" /></>
+							<>
+								{t("common.continue", { defaultValue: "Continue" })}{" "}
+								<ChevronRight className="h-4 w-4" />
+							</>
 						) : isRequesting ? (
-							<><Loader2 className="h-4 w-4 animate-spin" /> Requesting…</>
+							<>
+								<Loader2 className="h-4 w-4 animate-spin" />{" "}
+								{t("onboarding.permissions.requesting", { defaultValue: "Requesting…" })}
+							</>
 						) : (
-							<>Allow {cfg.title}</>
+							<>{cfg.allowLabel}</>
 						)}
 					</button>
 					{!settled && (
@@ -640,7 +725,7 @@ export function PermissionsOnboarding({ onComplete }: { onComplete: () => void }
 							onClick={advance}
 							className="w-full rounded-xl py-3 text-sm font-medium text-[var(--text-muted)] transition hover:text-[var(--text)]"
 						>
-							Skip for now
+							{t("onboarding.permissions.skip_for_now", { defaultValue: "Skip for now" })}
 						</button>
 					)}
 				</div>
