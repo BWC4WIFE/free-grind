@@ -11,6 +11,7 @@ import {
 	Copy,
 	DatabaseBackup,
 	Download,
+	ExternalLink,
 	EyeOff,
 	GitBranch,
 	HeartPulse,
@@ -42,7 +43,21 @@ import { useState, useCallback, useEffect, useMemo, useRef, type CSSProperties }
 import toast from "react-hot-toast";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { appLog } from "../../utils/logger";
+import {
+	appLog,
+	clearAllSavedDiagnostics,
+	isVerboseDebugCaptureEnabled,
+	setVerboseDebugCaptureEnabled,
+	subscribeDebugHistory,
+} from "../../utils/logger";
+import { subscribeApiTraceEntries } from "../../services/apiTrace";
+import {
+	copyDebugBundleToClipboard,
+	describeSavedDiagnosticLocation,
+	getDiagnosticsSummary,
+	openGitHubIssueReport,
+	saveDebugBundleFile,
+} from "../../utils/issueTelemetry";
 import { useAuth } from "../../contexts/useAuth";
 import { useApi } from "../../hooks/useApi";
 import { usePreferences } from "../../contexts/PreferencesContext";
@@ -85,6 +100,127 @@ const PREVIEW_RELEASE_INFO = {
 	latestVersion: "9.9.9",
 	releasesUrl: "https://github.com/imaoreo/free-grind/releases",
 };
+
+function DeveloperDiagnosticsRow() {
+	const [verboseEnabled, setVerboseEnabled] = useState(() => isVerboseDebugCaptureEnabled());
+	const [diagTick, setDiagTick] = useState(0);
+	const [isSaving, setIsSaving] = useState(false);
+
+	useEffect(() => {
+		const refresh = () => setDiagTick((tick) => tick + 1);
+		const unsubDebug = subscribeDebugHistory(refresh);
+		const unsubTrace = subscribeApiTraceEntries(refresh);
+		return () => {
+			unsubDebug();
+			unsubTrace();
+		};
+	}, []);
+
+	const summary = useMemo(() => {
+		void diagTick;
+		return getDiagnosticsSummary();
+	}, [diagTick]);
+
+	const handleToggleVerbose = () => {
+		const next = !verboseEnabled;
+		setVerboseDebugCaptureEnabled(next);
+		setVerboseEnabled(next);
+		toast.success(next ? "Verbose debug capture enabled" : "Verbose debug capture disabled");
+	};
+
+	const handleSaveBundle = async () => {
+		setIsSaving(true);
+		try {
+			const { saved } = await saveDebugBundleFile();
+			toast.success(describeSavedDiagnosticLocation(saved));
+		} catch (error) {
+			toast.error(getErrorMessage(error, "Failed to save debug file."));
+		} finally {
+			setIsSaving(false);
+		}
+	};
+
+	const handleCopyBundle = async () => {
+		const { copied, bundle } = await copyDebugBundleToClipboard();
+		if (copied) {
+			toast.success(
+				`Copied debug bundle (${bundle.crashCount} crashes, ${bundle.logCount} logs, ${bundle.apiErrorCount} API errors)`,
+			);
+		} else {
+			toast.error("Could not copy debug bundle to clipboard");
+		}
+	};
+
+	const handleReportGitHub = async () => {
+		const result = await openGitHubIssueReport({
+			kind: "BUG",
+			includeAppInfo: true,
+			includeDiagnostics: true,
+		});
+		toast.success(
+			result.clipboardCopied
+				? "Opened GitHub Issues and copied full debug bundle"
+				: "Opened GitHub Issues",
+		);
+	};
+
+	return (
+		<div className="p-4 sm:p-5">
+			<div className="flex items-start gap-3">
+				<div className="rounded-2xl bg-[var(--surface-2)] p-2.5 shrink-0 text-[var(--text-muted)]">
+					<Terminal className="h-5 w-5" />
+				</div>
+				<div className="grid gap-3 min-w-0 flex-1">
+					<div className="flex items-center justify-between gap-3">
+						<div>
+							<p className="text-sm font-semibold leading-snug">Debug Bundle & Crash Logs</p>
+							<p className="text-xs text-[var(--text-muted)] mt-0.5">
+								{summary.crashCount} crashes · {summary.logCount} logs · {summary.apiErrorCount} failed API
+							</p>
+						</div>
+						<button
+							type="button"
+							onClick={handleToggleVerbose}
+							aria-label="Toggle verbose debug log capture"
+							className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${verboseEnabled ? "bg-[var(--accent)]" : "bg-[var(--surface-2)]"}`}
+						>
+							<span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ${verboseEnabled ? "translate-x-5" : "translate-x-0"}`} />
+						</button>
+					</div>
+					<p className="text-xs text-[var(--text-muted)]">
+						Toggle captures info/debug logs in addition to persisted warnings, errors, and crashes.
+					</p>
+					<div className="flex flex-wrap gap-2">
+						<Button type="button" size="sm" disabled={isSaving} onClick={() => void handleSaveBundle()}>
+							<Download className="h-3.5 w-3.5" />
+							{isSaving ? "Saving..." : "Save Debug File"}
+						</Button>
+						<Button type="button" size="sm" onClick={() => void handleCopyBundle()}>
+							<Copy className="h-3.5 w-3.5" />
+							Copy Debug
+						</Button>
+						<Button type="button" size="sm" onClick={() => void handleReportGitHub()}>
+							<ExternalLink className="h-3.5 w-3.5" />
+							Report on GitHub
+						</Button>
+						{(summary.crashCount > 0 || summary.logCount > 0) ? (
+							<Button
+								type="button"
+								size="sm"
+								onClick={() => {
+									clearAllSavedDiagnostics();
+									toast.success("Cleared saved crash logs");
+								}}
+							>
+								Clear
+							</Button>
+						) : null}
+					</div>
+				</div>
+			</div>
+		</div>
+	);
+}
 
 function getErrorMessage(error: unknown, fallback: string): string {
 	if (error instanceof Error && error.message) {
@@ -1459,6 +1595,7 @@ export function SettingsPage() {
 								t("settings.api_inspector"),
 								t("settings.api_inspector_desc"),
 							)}
+							<DeveloperDiagnosticsRow />
 							{isAndroid() && (
 							<div className="p-4 sm:p-5">
 								<div className="flex items-start gap-3">

@@ -1,12 +1,26 @@
 import { useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
 import { Link, useSearchParams } from "react-router-dom";
-import { ChevronLeft } from "lucide-react";
+import { ChevronLeft, Copy, Download, ExternalLink, RotateCcw, Sparkles } from "lucide-react";
 import freeGrindLogo from "../../images/freegrind-logo.webp";
 import { BackToSettings } from "../../components/BackToSettings";
-import { submitIssueReport } from "../../services/apiFunctions";
+import { hasCustomIssueRelay, submitIssueReport } from "../../services/apiHelpers";
 import { useTranslation } from "react-i18next";
-import { collectIssueLogs, getIssueAppInfo } from "../../utils/issueTelemetry";
+import {
+	collectDebugBundle,
+	copyDebugBundleToClipboard,
+	describeSavedDiagnosticLocation,
+	getDiagnosticsSummary,
+	getIssueAppInfo,
+	saveDebugBundleFile,
+} from "../../utils/issueTelemetry";
+import { subscribeApiTraceEntries } from "../../services/apiTrace";
+import {
+	clearAllSavedDiagnostics,
+	getCrashHistory,
+	subscribeDebugHistory,
+	type CrashLogEntry,
+} from "../../utils/logger";
 
 import { useApi } from "../../hooks/useApi";
 import { ToggleRow } from "../../components/ui/toggle-row";
@@ -26,6 +40,8 @@ export function ReportIssuePage() {
   const { fetchRest } = useApi();
   const [searchParams] = useSearchParams();
   const bugOnly = searchParams.get("kind") === "bug";
+  const fromCrash = searchParams.get("fromCrash") === "1";
+  const useCustomRelay = hasCustomIssueRelay();
   const [kind, setKind] = useState<ReportType>("BUG");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -33,10 +49,47 @@ export function ReportIssuePage() {
   const [reporterContact, setReporterContact] = useState("");
   const [reporterContactPlatform, setReporterContactPlatform] = useState("Discord");
   const [includeAppInfo, setIncludeAppInfo] = useState(true);
-  const [includeLogs, setIncludeLogs] = useState(false);
+  const [includeLogs, setIncludeLogs] = useState(bugOnly || fromCrash);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isExportingDebug, setIsExportingDebug] = useState(false);
+  const [diagTick, setDiagTick] = useState(0);
 
   const appInfo = useMemo(() => getIssueAppInfo(), []);
+
+  useEffect(() => {
+    const refresh = () => setDiagTick((tick) => tick + 1);
+    const unsubDebug = subscribeDebugHistory(refresh);
+    const unsubTrace = subscribeApiTraceEntries(refresh);
+    return () => {
+      unsubDebug();
+      unsubTrace();
+    };
+  }, []);
+
+  const diagSummary = useMemo(() => {
+    void diagTick;
+    return getDiagnosticsSummary();
+  }, [diagTick]);
+
+  const latestCrash: CrashLogEntry | null = useMemo(() => {
+    void diagTick;
+    const history = getCrashHistory(1);
+    return history.length > 0 ? history[history.length - 1] : null;
+  }, [diagTick]);
+
+  useEffect(() => {
+    if (!fromCrash || !latestCrash) {
+      return;
+    }
+    setKind("BUG");
+    setIncludeLogs(true);
+    setTitle((prev) => (prev.trim() ? prev : `[Crash] ${latestCrash.title.slice(0, 100)}`));
+    setDescription((prev) =>
+      prev.trim()
+        ? prev
+        : `Captured crash (${latestCrash.timestamp}):\n${latestCrash.title}${latestCrash.detail ? `\n\n${latestCrash.detail.slice(0, 1200)}` : ""}`,
+    );
+  }, [fromCrash, latestCrash]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -87,6 +140,54 @@ export function ReportIssuePage() {
     }
   }, [kind, includeLogs]);
 
+  const fillFromLatestCrash = () => {
+    if (!latestCrash) {
+      return;
+    }
+    setKind("BUG");
+    setIncludeLogs(true);
+    setTitle(`[Crash] ${latestCrash.title.slice(0, 100)}`);
+    setDescription(
+      `Captured crash (${latestCrash.timestamp}):\n${latestCrash.title}${latestCrash.detail ? `\n\n${latestCrash.detail.slice(0, 1200)}` : ""}`,
+    );
+    toast.success("Loaded latest persisted crash details");
+  };
+
+  const handleSaveDebugFile = async () => {
+    setIsExportingDebug(true);
+    try {
+      const bundle = collectDebugBundle({ includeAppInfo });
+      const { saved } = await saveDebugBundleFile({ bundle });
+      toast.success(describeSavedDiagnosticLocation(saved));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Failed to save debug file";
+      toast.error(message);
+    } finally {
+      setIsExportingDebug(false);
+    }
+  };
+
+  const handleCopyDebugBundle = async () => {
+    try {
+      const bundle = collectDebugBundle({ includeAppInfo });
+      const { copied } = await copyDebugBundleToClipboard(bundle);
+      if (copied) {
+        toast.success(
+          `Copied debug bundle (${bundle.crashCount} crashes, ${bundle.logCount} logs, ${bundle.apiErrorCount} API errors)`,
+        );
+      } else {
+        toast.error("Could not copy debug bundle to clipboard");
+      }
+    } catch {
+      toast.error("Could not copy debug bundle to clipboard");
+    }
+  };
+
+  const handleClearDiagnostics = () => {
+    clearAllSavedDiagnostics();
+    toast.success("Cleared saved crash logs");
+  };
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
 
@@ -100,14 +201,17 @@ export function ReportIssuePage() {
       return;
     }
 
-    if (!reporterContact.trim()) {
+    if (useCustomRelay && !reporterContact.trim()) {
       toast.error(t("issues_form.validation_contact"));
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const clientLogs = kind === "BUG" && includeLogs ? await collectIssueLogs() : undefined;
+      const clientLogs =
+        kind === "BUG" && includeLogs
+          ? (collectDebugBundle({ includeAppInfo }) as unknown as Record<string, unknown>)
+          : undefined;
       const result = await submitIssueReport(
         {
           kind,
@@ -126,9 +230,21 @@ export function ReportIssuePage() {
         fetchRest
       );
 
-      toast.success(t("issues_form.success", { id: result.id }));
-      setTitle("");
-      setDescription("");
+      if (result.mode === "github") {
+        toast.success(
+          result.clipboardCopied
+            ? t("issues_form.success_github_copied", {
+                defaultValue: "Opened GitHub issue draft and copied full debug bundle to clipboard.",
+              })
+            : t("issues_form.success_github", {
+                defaultValue: "Opened GitHub issue draft on BWC4WIFE/free-grind.",
+              }),
+        );
+      } else {
+        toast.success(t("issues_form.success", { id: result.id }));
+        setTitle("");
+        setDescription("");
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : t("issues_form.error");
       toast.error(message);
@@ -136,6 +252,62 @@ export function ReportIssuePage() {
       setIsSubmitting(false);
     }
   };
+
+  const renderDiagnosticsActions = () => (
+    <div className="grid gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface-2)] p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-medium text-[var(--text-muted)]">
+          Captured locally: {diagSummary.crashCount} crashes · {diagSummary.logCount} logs · {diagSummary.apiErrorCount} failed API
+        </span>
+        {(diagSummary.crashCount > 0 || diagSummary.logCount > 0) ? (
+          <button
+            type="button"
+            onClick={handleClearDiagnostics}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--text-muted)] hover:text-[var(--text)]"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Clear saved
+          </button>
+        ) : null}
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {latestCrash ? (
+          <button
+            type="button"
+            onClick={fillFromLatestCrash}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent)]/40 bg-[var(--accent)]/10 px-3 py-1.5 text-xs font-semibold text-[var(--text)] transition hover:bg-[var(--accent)]/20"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            Use Latest Crash
+          </button>
+        ) : null}
+        <button
+          type="button"
+          disabled={isExportingDebug}
+          onClick={() => void handleSaveDebugFile()}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] disabled:opacity-60"
+        >
+          <Download className="h-3.5 w-3.5" />
+          {isExportingDebug ? "Saving..." : t("issues_form.save_debug", { defaultValue: "Save Debug File" })}
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleCopyDebugBundle()}
+          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)]"
+        >
+          <Copy className="h-3.5 w-3.5" />
+          {t("issues_form.copy_debug", { defaultValue: "Copy Debug Bundle" })}
+        </button>
+      </div>
+    </div>
+  );
+
+  const submitLabel = isSubmitting
+    ? t("issues_form.submitting")
+    : useCustomRelay
+      ? t("issues_form.submit")
+      : t("issues_form.submit_github", { defaultValue: "Report on GitHub" });
 
   if (bugOnly) {
     return (
@@ -156,13 +328,13 @@ export function ReportIssuePage() {
           </div>
 
           {/* Header — same as AuthShell */}
-          <div className="flex shrink-0 flex-col items-center px-6 pb-10 text-center"
-            style={{ paddingTop: "max(32px, 2rem)" }}
+          <div className="flex shrink-0 flex-col items-center px-6 pb-8 text-center"
+            style={{ paddingTop: "max(28px, 1.75rem)" }}
           >
             <img
               src={freeGrindLogo}
               alt="Free Grind"
-              className="mb-7 h-16 w-16 rounded-2xl object-cover"
+              className="mb-6 h-16 w-16 rounded-2xl object-cover"
             />
             <h1 className="text-2xl font-bold text-[var(--text)]">{t("issues_form.title_bug_only")}</h1>
             <p className="mt-2 max-w-xs text-sm leading-relaxed text-[var(--text-muted)]">{t("issues_form.subtitle")}</p>
@@ -201,7 +373,8 @@ export function ReportIssuePage() {
 
               <div className="grid gap-1.5">
                 <label className="text-xs font-semibold uppercase tracking-wide text-[var(--text-muted)]">
-                  {t("issues_form.contact_label")} <span className="text-red-400">*</span>
+                  {t("issues_form.contact_label")}{" "}
+                  {useCustomRelay ? <span className="text-red-400">*</span> : "(optional)"}
                 </label>
                 <div className="flex gap-2">
                   <select
@@ -220,7 +393,7 @@ export function ReportIssuePage() {
                     placeholder={t("issues_form.contact_placeholder")}
                     className="input-field min-w-0 flex-1"
                     maxLength={120}
-                    required
+                    required={useCustomRelay}
                   />
                 </div>
               </div>
@@ -254,12 +427,15 @@ export function ReportIssuePage() {
                 />
               </div>
 
+              {renderDiagnosticsActions()}
+
               <button
                 type="submit"
                 disabled={isSubmitting}
-                className="flex w-full items-center justify-center rounded-xl bg-[var(--accent)] py-3.5 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110 disabled:opacity-60"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] py-3.5 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110 disabled:opacity-60"
               >
-                {isSubmitting ? t("issues_form.submitting") : t("issues_form.submit")}
+                {!useCustomRelay ? <ExternalLink className="h-4 w-4" /> : null}
+                {submitLabel}
               </button>
             </form>
 
@@ -360,7 +536,8 @@ export function ReportIssuePage() {
           </div>
           <div className="grid gap-2">
             <label className="text-sm font-semibold text-[var(--text-muted)]">
-              {t("issues_form.contact_label")} <span className="text-red-400">*</span>
+              {t("issues_form.contact_label")}{" "}
+              {useCustomRelay ? <span className="text-red-400">*</span> : "(optional)"}
             </label>
             <div className="flex gap-2">
               <select
@@ -379,7 +556,7 @@ export function ReportIssuePage() {
                 placeholder={t("issues_form.contact_placeholder")}
                 className="input-field min-w-0 flex-1"
                 maxLength={120}
-                required
+                required={useCustomRelay}
               />
             </div>
           </div>
@@ -410,6 +587,8 @@ export function ReportIssuePage() {
           </div>
         </div>
 
+        {renderDiagnosticsActions()}
+
         <p className="text-xs text-[var(--text-muted)]">
           {includeAppInfo
             ? t("issues_form.meta", {
@@ -423,9 +602,10 @@ export function ReportIssuePage() {
         <button
           type="submit"
           disabled={isSubmitting}
-          className="inline-flex h-11 items-center justify-center rounded-lg border border-[var(--accent)] bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-[var(--accent)] bg-[var(--accent)] px-4 text-sm font-semibold text-[var(--accent-contrast)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {isSubmitting ? t("issues_form.submitting") : t("issues_form.submit")}
+          {!useCustomRelay ? <ExternalLink className="h-4 w-4" /> : null}
+          {submitLabel}
         </button>
       </form>
     </section>

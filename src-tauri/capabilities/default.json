@@ -12,6 +12,8 @@
 				{ "url": "geo:*" },
 				{ "url": "https://www.google.com/maps/*" },
 				{ "url": "https://github.com/VityaSchel/*" },
+				{ "url": "https://github.com/BWC4WIFE/free-grind" },
+				{ "url": "https://github.com/BWC4WIFE/free-grind/*" },
 				{ "url": "https://addons.mozilla.org/*" },
 				{ "url": "https://opengrind.org/*" }
 			]

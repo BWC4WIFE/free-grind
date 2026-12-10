@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Search, X, Loader2, ChevronRight, Plus, RefreshCw } from "lucide-react";
+import { Search, X, Loader2, ChevronRight, Plus, RefreshCw, ExternalLink } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { BackToSettings } from "../../components/BackToSettings";
 import { useHorizontalWheelScroll } from "../../utils/horizontalWheelScroll";
@@ -10,6 +10,7 @@ import {
 	type IssueResult,
 	type IssueStatus,
 } from "../../services/apiHelpers";
+import { GITHUB_ISSUES_URL, openExternalUrl } from "../../utils/issueTelemetry";
 
 const PAGE_SIZE = 20;
 
@@ -72,19 +73,20 @@ function IssueCard({ issue }: { issue: IssueResult }) {
 			: issue.description;
 
 	return (
-		<button
-			type="button"
-			onClick={() => setExpanded((prev) => !prev)}
-			className="surface-card grid w-full gap-2 p-4 text-left sm:p-5"
-		>
-			<div className="flex items-start justify-between gap-3">
+		<div className="surface-card grid w-full gap-2 p-4 text-left sm:p-5">
+			<button
+				type="button"
+				onClick={() => setExpanded((prev) => !prev)}
+				className="flex w-full items-start justify-between gap-3 text-left"
+			>
 				<p className="text-sm font-semibold leading-snug text-[var(--text)]">
+					{issue.number ? `#${issue.number} ` : ""}
 					{issue.title}
 				</p>
 				<ChevronRight
 					className={`mt-0.5 h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform ${expanded ? "rotate-90" : ""}`}
 				/>
-			</div>
+			</button>
 
 			<div className="flex flex-wrap gap-1.5">
 				<StatusBadge status={issue.status} />
@@ -99,8 +101,20 @@ function IssueCard({ issue }: { issue: IssueResult }) {
 				<p className="text-sm text-[var(--text-muted)]">{snippet}</p>
 			)}
 
-			<p className="text-xs text-[var(--text-muted)]">{createdAt}</p>
-		</button>
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<p className="text-xs text-[var(--text-muted)]">{createdAt}</p>
+				{expanded && issue.url ? (
+					<button
+						type="button"
+						onClick={() => void openExternalUrl(issue.url!)}
+						className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--accent-readable)] hover:underline"
+					>
+						<ExternalLink className="h-3.5 w-3.5" />
+						Open on GitHub
+					</button>
+				) : null}
+			</div>
+		</div>
 	);
 }
 
@@ -244,13 +258,23 @@ export function IssueSearchPage() {
 						<h1 className="app-title mb-1">{t("issue_search.title")}</h1>
 						<p className="app-subtitle">{t("issue_search.subtitle")}</p>
 					</div>
-					<Link
-						to="/settings/report-issue"
-						className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-sm font-semibold text-[var(--text)] transition hover:border-[var(--accent)]"
-					>
-						<Plus className="h-4 w-4" />
-						{t("issue_search.report_cta")}
-					</Link>
+					<div className="flex flex-wrap items-center gap-2">
+						<button
+							type="button"
+							onClick={() => void openExternalUrl(GITHUB_ISSUES_URL)}
+							className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-sm font-semibold text-[var(--text)] transition hover:border-[var(--accent)]"
+						>
+							<ExternalLink className="h-4 w-4" />
+							GitHub
+						</button>
+						<Link
+							to="/settings/report-issue"
+							className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 py-2 text-sm font-semibold text-[var(--text)] transition hover:border-[var(--accent)]"
+						>
+							<Plus className="h-4 w-4" />
+							{t("issue_search.report_cta")}
+						</Link>
+					</div>
 				</div>
 			</header>
 

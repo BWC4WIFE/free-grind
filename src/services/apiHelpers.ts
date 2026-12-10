@@ -1,5 +1,11 @@
 import type { RestFetcher, RestResponse } from "../types/chat-service";
 import { hasAnalyticsConsent } from "../utils/analyticsConsent";
+import {
+	GITHUB_REPO_NAME,
+	GITHUB_REPO_OWNER,
+	openGitHubIssueReport,
+	type DebugBundle,
+} from "../utils/issueTelemetry";
 import { appLog } from "../utils/logger";
 
 export class ApiFunctionError extends Error {
@@ -16,10 +22,11 @@ export class ApiFunctionError extends Error {
 
 export const GRINDAPI_BASE = "https://grindapi.imaoreo.dev";
 
-const ISSUES_API_BASE =
-	import.meta.env.VITE_ISSUES_API_BASE ||
-	import.meta.env.VITE_GRINDAPI_BASE_URL ||
-	GRINDAPI_BASE;
+const CUSTOM_ISSUES_API_BASE = (import.meta.env.VITE_ISSUES_API_BASE || "").trim();
+
+export function hasCustomIssueRelay(): boolean {
+	return CUSTOM_ISSUES_API_BASE.length > 0;
+}
 
 export async function parseJsonSafe(response: RestResponse | Response): Promise<unknown> {
 	try {
@@ -50,6 +57,14 @@ export async function assertSuccess(response: RestResponse | Response, fallbackM
 	throw new ApiFunctionError(message, status, payload);
 }
 
+export type SubmitIssueResult = {
+	id: string;
+	mode: "github" | "relay";
+	url?: string;
+	clipboardCopied?: boolean;
+	wasTruncated?: boolean;
+};
+
 export async function submitIssueReport(
 	data: {
 		kind: "BUG" | "FEATURE";
@@ -64,8 +79,28 @@ export async function submitIssueReport(
 	},
 	t: (key: string) => string,
 	fetchRest?: RestFetcher
-): Promise<{ id: string }> {
-	const url = `${ISSUES_API_BASE}/api/issues/submit`;
+): Promise<SubmitIssueResult> {
+	if (!CUSTOM_ISSUES_API_BASE) {
+		const result = await openGitHubIssueReport({
+			kind: data.kind,
+			title: data.title,
+			description: data.description,
+			reporterName: data.reporterName,
+			reporterContact: data.reporterContact,
+			includeAppInfo: Boolean(data.appVersion || data.platform || data.otaChannel),
+			includeDiagnostics: Boolean(data.clientLogs),
+			debugBundle: data.clientLogs ? (data.clientLogs as unknown as DebugBundle) : null,
+		});
+		return {
+			id: "github",
+			mode: "github",
+			url: result.url,
+			clipboardCopied: result.clipboardCopied,
+			wasTruncated: result.wasTruncated,
+		};
+	}
+
+	const url = `${CUSTOM_ISSUES_API_BASE}/api/issues/submit`;
 	const options = {
 		method: "POST",
 		headers: {
@@ -98,7 +133,7 @@ export async function submitIssueReport(
 		throw new ApiFunctionError(t("issues_form.no_id_error"), 500, payload);
 	}
 
-	return { id: payload.id };
+	return { id: payload.id, mode: "relay" };
 }
 
 export type IssueStatus = "OPEN" | "IN_PROGRESS" | "CLOSED" | "RESOLVED";
@@ -106,6 +141,8 @@ export type IssueCategory = "BUG" | "FEATURE_REQUEST";
 
 export type IssueResult = {
 	id: string;
+	number?: number;
+	url?: string;
 	title: string;
 	description: string;
 	status: IssueStatus;
@@ -124,12 +161,141 @@ export type SearchIssuesParams = {
 	take?: number;
 };
 
+type GitHubIssueApiItem = {
+	id: number;
+	number: number;
+	html_url: string;
+	title: string;
+	body: string | null;
+	state: "open" | "closed";
+	created_at: string;
+	updated_at: string;
+	labels?: Array<{ name?: string }>;
+	user?: { id?: number; login?: string } | null;
+	pull_request?: unknown;
+};
+
+function mapGitHubIssue(item: GitHubIssueApiItem): IssueResult {
+	const labelNames = (item.labels ?? []).map((l) => (l.name ?? "").toLowerCase());
+	const isFeature = labelNames.some(
+		(name) => name.includes("feature") || name.includes("enhancement"),
+	);
+	return {
+		id: String(item.id),
+		number: item.number,
+		url: item.html_url,
+		title: item.title,
+		description: item.body ?? "",
+		status: item.state === "closed" ? "CLOSED" : "OPEN",
+		priority: "normal",
+		category: isFeature ? "FEATURE_REQUEST" : "BUG",
+		createdAt: item.created_at,
+		updatedAt: item.updated_at,
+		reportedBy: item.user?.login
+			? { id: String(item.user.id ?? item.user.login), name: item.user.login }
+			: null,
+	};
+}
+
+async function searchGitHubIssues(params: SearchIssuesParams): Promise<{
+	data: IssueResult[];
+	total: number;
+	skip: number;
+	take: number;
+}> {
+	const skip = params.skip ?? 0;
+	const take = Math.max(1, params.take ?? 20);
+	const page = Math.floor(skip / take) + 1;
+	const search = params.search?.trim();
+
+	if (search) {
+		const qualifiers = [`repo:${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}`, "is:issue"];
+		if (params.status === "OPEN" || params.status === "IN_PROGRESS") {
+			qualifiers.push("is:open");
+		} else if (params.status === "CLOSED" || params.status === "RESOLVED") {
+			qualifiers.push("is:closed");
+		}
+		if (params.category === "FEATURE_REQUEST") {
+			qualifiers.push("label:enhancement");
+		} else if (params.category === "BUG") {
+			qualifiers.push("label:bug");
+		}
+
+		const query = new URLSearchParams({
+			q: `${search} ${qualifiers.join(" ")}`,
+			per_page: String(take),
+			page: String(page),
+		});
+		const response = await fetch(`https://api.github.com/search/issues?${query.toString()}`, {
+			headers: { Accept: "application/vnd.github+json" },
+		});
+		if (!response.ok) {
+			throw new Error(`GitHub issues search failed (${response.status})`);
+		}
+		const payload = (await response.json()) as {
+			total_count?: number;
+			items?: GitHubIssueApiItem[];
+		};
+		const items = (payload.items ?? []).filter((item) => !item.pull_request);
+		return {
+			data: items.map(mapGitHubIssue),
+			total: payload.total_count ?? skip + items.length,
+			skip,
+			take,
+		};
+	}
+
+	const query = new URLSearchParams({
+		per_page: String(take),
+		page: String(page),
+		state:
+			params.status === "CLOSED" || params.status === "RESOLVED"
+				? "closed"
+				: params.status === "OPEN" || params.status === "IN_PROGRESS"
+					? "open"
+					: "all",
+	});
+	if (params.category === "FEATURE_REQUEST") {
+		query.set("labels", "enhancement");
+	} else if (params.category === "BUG") {
+		query.set("labels", "bug");
+	}
+
+	const response = await fetch(
+		`https://api.github.com/repos/${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}/issues?${query.toString()}`,
+		{ headers: { Accept: "application/vnd.github+json" } },
+	);
+	if (response.status === 410 || response.status === 404) {
+		throw new Error(
+			`GitHub Issues are currently disabled on ${GITHUB_REPO_OWNER}/${GITHUB_REPO_NAME}. Enable Settings → General → Features → Issues on GitHub.`,
+		);
+	}
+	if (!response.ok) {
+		throw new Error(`Failed to load GitHub issues (${response.status})`);
+	}
+
+	const rawItems = (await response.json()) as GitHubIssueApiItem[];
+	const mapped = rawItems.filter((item) => !item.pull_request).map(mapGitHubIssue);
+	const hasNextPage = response.headers.get("link")?.includes('rel="next"') ?? false;
+
+	return {
+		data: mapped,
+		total: hasNextPage ? skip + mapped.length + 1 : skip + mapped.length,
+		skip,
+		take,
+	};
+}
+
 export async function searchIssues(params: SearchIssuesParams): Promise<{
 	data: IssueResult[];
 	total: number;
 	skip: number;
 	take: number;
 }> {
+	if (!CUSTOM_ISSUES_API_BASE) {
+		return searchGitHubIssues(params);
+	}
+
 	const query = new URLSearchParams();
 	if (params.search) query.set("search", params.search);
 	if (params.category) query.set("category", params.category);
@@ -137,7 +303,7 @@ export async function searchIssues(params: SearchIssuesParams): Promise<{
 	if (params.skip !== undefined) query.set("skip", String(params.skip));
 	if (params.take !== undefined) query.set("take", String(params.take));
 
-	const response = await fetch(`${ISSUES_API_BASE}/api/issues?${query.toString()}`);
+	const response = await fetch(`${CUSTOM_ISSUES_API_BASE}/api/issues?${query.toString()}`);
 	if (!response.ok) {
 		throw new Error("Failed to load issues");
 	}
