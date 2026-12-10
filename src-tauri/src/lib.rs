@@ -214,6 +214,7 @@ pub fn run() {
                 commands::backup::global_search_master,
                 commands::backup::get_cross_account_profile_provenance,
                 commands::backup::read_account_conversation_messages,
+                commands::translate::translate_text,
             ])
             .build(context)
             .expect("error while running tauri application");
@@ -310,6 +311,7 @@ pub fn run() {
                 commands::backup::global_search_master,
                 commands::backup::get_cross_account_profile_provenance,
                 commands::backup::read_account_conversation_messages,
+                commands::translate::translate_text,
             ])
             .run(context)
             .expect("error while running tauri application");

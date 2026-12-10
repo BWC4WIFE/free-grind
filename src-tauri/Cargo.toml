@@ -50,7 +50,7 @@ url = "2"
 tauri-plugin-sql = { version = "2", features = ["sqlite"] }
 wreq = { version = "5.3", features = ["gzip", "json"] }
 # Blocking HTTP client for version fetching (non-critical, doesn't affect auth fingerprint)
-reqwest = { version = "0.12", features = ["json", "blocking"], default-features = false }
+reqwest = { version = "0.12", features = ["json", "blocking", "rustls-tls"], default-features = false }
 tauri-plugin-hotswap = { path = "hotswap-patched" }
 rustls = { version = "0.23", features = ["ring"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }

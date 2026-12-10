@@ -912,7 +912,13 @@
     "auto_focus_location_search_desc": "Automatically focus the search text field when opening the location overlay. Turn off if the keyboard popping up right away bothers you.",
     "display": "Display",
     "keep_screen_on": "Keep Screen On",
-    "keep_screen_on_desc": "Prevent the screen from dimming or locking while the app is open. Turns off automatically once you leave the app."
+    "keep_screen_on_desc": "Prevent the screen from dimming or locking while the app is open. Turns off automatically once you leave the app.",
+    "translation_section": "Chat Translation",
+    "gemini_api_key": "Gemini API Key (Optional)",
+    "gemini_api_key_desc": "Google Translate works automatically with no key. Add a Gemini API key for natural conversational Thai ↔ English translation (falls back to Google Translate if unavailable).",
+    "gemini_api_key_placeholder": "AIza...",
+    "gemini_api_key_saved": "Gemini API key saved",
+    "gemini_api_key_cleared": "Gemini API key cleared"
   },
   "notifications_page": {
     "subtitle": "Choose which notifications you get, and whether they show up while the app is open.",

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { ArrowDownWideNarrow, Ban, Database, ExternalLink, Images, LayoutGrid, MapPin, Sun, Timer, Trash2, Zap } from "lucide-react";
+import { ArrowDownWideNarrow, Ban, Database, ExternalLink, Images, Languages, LayoutGrid, MapPin, Sun, Timer, Trash2, Zap } from "lucide-react";
+import toast from "react-hot-toast";
 import { BackToSettings } from "../../components/BackToSettings";
 import { ToggleRow } from "../../components/ui/toggle-row";
 import { Chip } from "../../components/ui/chip";
@@ -7,6 +8,7 @@ import { useTranslation } from "react-i18next";
 import { usePreferences } from "../../contexts/PreferencesContext";
 import { useSettingsHighlight } from "../../hooks/useSettingsHighlight";
 import { useAppModePrefs } from "../../utils/appModePrefs";
+import { getGeminiApiKey, setGeminiApiKey } from "../../services/thaiTranslate";
 import {
 	SKIP_BLOCK_CONFIRM_KEY,
 	SKIP_DELETE_CONVERSATION_CONFIRM_KEY,
@@ -43,6 +45,7 @@ export function BehaviorPage() {
 		ONE_DAY: t("chat_drawer.expiry.one_day", { defaultValue: "1 day" }),
 	};
 	const [confirmBeforeBlock, setConfirmBeforeBlock] = useState(() => !isBlockConfirmSkipped());
+	const [geminiApiKey, setGeminiApiKeyState] = useState(() => getGeminiApiKey());
 	const [confirmBeforeDeleteConversation, setConfirmBeforeDeleteConversation] = useState(
 		() => !isDeleteConversationConfirmSkipped(),
 	);
@@ -242,6 +245,67 @@ export function BehaviorPage() {
 						</div>
 					</div>
 				)}
+
+				<div>
+					<p className="mb-2 px-1 text-xs font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+						{t("behavior.translation_section", { defaultValue: "Chat Translation" })}
+					</p>
+					<div className="surface-card p-4 space-y-3">
+						<div className="flex items-start gap-3">
+							<div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-500/15 text-blue-400">
+								<Languages className="h-5 w-5" />
+							</div>
+							<div className="min-w-0 flex-1">
+								<p className="text-sm font-medium text-[var(--text)]">
+									{t("behavior.gemini_api_key", { defaultValue: "Gemini API Key (Optional)" })}
+								</p>
+								<p className="mt-0.5 text-xs text-[var(--text-muted)]">
+									{t("behavior.gemini_api_key_desc", {
+										defaultValue:
+											"Google Translate works automatically with no key. Add a Gemini API key for natural conversational Thai ↔ English translation (falls back to Google Translate if unavailable).",
+									})}
+								</p>
+							</div>
+						</div>
+						<div className="flex items-center gap-2">
+							<input
+								type="password"
+								value={geminiApiKey}
+								onChange={(e) => setGeminiApiKeyState(e.target.value)}
+								placeholder={t("behavior.gemini_api_key_placeholder", { defaultValue: "AIza..." })}
+								autoComplete="off"
+								className="h-9 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 text-xs text-[var(--text)] placeholder-[var(--text-muted)] outline-none focus:border-[var(--accent)]"
+							/>
+							<button
+								type="button"
+								onClick={() => {
+									setGeminiApiKey(geminiApiKey);
+									toast.success(
+										geminiApiKey.trim()
+											? t("behavior.gemini_api_key_saved", { defaultValue: "Gemini API key saved" })
+											: t("behavior.gemini_api_key_cleared", { defaultValue: "Gemini API key cleared" }),
+									);
+								}}
+								className="h-9 rounded-lg bg-[var(--accent)] px-3 text-xs font-semibold text-[var(--accent-contrast)] transition hover:brightness-110"
+							>
+								{t("common.save", { defaultValue: "Save" })}
+							</button>
+							{geminiApiKey.trim().length > 0 && (
+								<button
+									type="button"
+									onClick={() => {
+										setGeminiApiKeyState("");
+										setGeminiApiKey("");
+										toast.success(t("behavior.gemini_api_key_cleared", { defaultValue: "Gemini API key cleared" }));
+									}}
+									className="h-9 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text-muted)] transition hover:text-[var(--text)]"
+								>
+									{t("common.clear", { defaultValue: "Clear" })}
+								</button>
+							)}
+						</div>
+					</div>
+				</div>
 			</div>
 		</section>
 	);
