@@ -6,6 +6,12 @@ import com.google.firebase.messaging.RemoteMessage
 import org.json.JSONObject
 
 class FreeGrindFirebaseMessagingService : FirebaseMessagingService() {
+    override fun onCreate() {
+        super.onCreate()
+        MainActivity.loadPersistedNotificationPreferences(applicationContext)
+        MainActivity.ensureFirebaseInitialized(applicationContext)
+    }
+
     override fun onMessageReceived(message: RemoteMessage) {
         super.onMessageReceived(message)
         Log.d("FCM", "Received message from: ${message.from}")

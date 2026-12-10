@@ -18,6 +18,7 @@ import {
 	ImagePlus,
 	Images,
 	Loader2,
+	Lock,
 	MapPin,
 	Mic,
 	Square,
@@ -72,6 +73,7 @@ import { decodeGeohash } from "../../../utils/geohash";
 import { MapLocationPicker } from "../gridpage/components/MapLocationPicker";
 import freegrindLogo from "../../../images/freegrind-logo.webp";
 import { usePreferences } from "../../../contexts/PreferencesContext";
+import { useChatProfileLocks } from "../../../services/chatProfileLocks";
 import {
 	getMessageLocation,
 	getMessagePreviewLabel,
@@ -186,6 +188,17 @@ type ChatThreadPanelProps = {
 	handleThreadScroll: (event: React.UIEvent<HTMLDivElement>) => void;
 	messagePageKey: string | null;
 	isLoadingOlderMessages: boolean;
+	isLoadingAllMessages?: boolean;
+	loadAllLoadedCount?: number;
+	onLoadAllMessages?: (conversationId: string) => void | Promise<void>;
+	onCancelLoadAllMessages?: () => void;
+	onOpenProfileLockDialog?: (target: {
+		conversationId: string | null;
+		peerProfileId: string | null;
+		peerDisplayName: string | null;
+	}) => void;
+	onSwitchProfileForLock?: (profileId: string) => void | Promise<void>;
+	canSwitchToProfile?: (profileId: string) => boolean;
 	threadMessages: UiMessage[];
 	threadLastReadTimestamp: number | null;
 	messageElementRefs: { current: Map<string, HTMLDivElement> };
@@ -599,6 +612,13 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 		handleThreadScroll,
 		messagePageKey,
 		isLoadingOlderMessages,
+		isLoadingAllMessages = false,
+		loadAllLoadedCount = 0,
+		onLoadAllMessages,
+		onCancelLoadAllMessages,
+		onOpenProfileLockDialog,
+		onSwitchProfileForLock,
+		canSwitchToProfile,
 		threadMessages,
 		threadLastReadTimestamp,
 		messageElementRefs,
@@ -682,6 +702,17 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 	} = props;
 
     const [savedPhrases, setSavedPhrases] = useState<string[]>([]);
+	const { getLock, isLockedFor, resolveOwnerLabel } = useChatProfileLocks();
+	const activeLockPeerId =
+		(selectedConversation
+			? (getOtherParticipant(selectedConversation, userId)?.profileId ?? targetProfileId)
+			: targetProfileId) ?? null;
+	const activeProfileLock = getLock({
+		conversationId: selectedConversation?.data.conversationId ?? null,
+		peerProfileId: activeLockPeerId,
+	});
+	const isLockedToOtherProfile = isLockedFor(activeProfileLock, userId);
+	const lockedOwnerLabel = activeProfileLock ? resolveOwnerLabel(activeProfileLock) : null;
 
 	// Account-wide (not per-conversation) video-call allowance — read from the
 	// shared cache VideoCallManager already keeps populated (fetched once at
@@ -1336,6 +1367,21 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 										<p className="truncate text-lg font-semibold">
 											{displayName}
 										</p>
+										{activeProfileLock ? (
+											<span
+												title={
+													isLockedToOtherProfile
+														? `Locked to ${lockedOwnerLabel}`
+														: `Locked to this profile (${lockedOwnerLabel})`
+												}
+											>
+												<Lock
+													className={`h-4 w-4 shrink-0 ${
+														isLockedToOtherProfile ? "text-amber-400" : "text-[var(--accent)]"
+													}`}
+												/>
+											</span>
+										) : null}
 									</div>
 									<p className="text-sm text-[var(--text-muted)]">
 										{[
@@ -1446,6 +1492,33 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 									{isHeaderActionsMenuOpen ? (
 										<div className="absolute right-0 top-full z-30 mt-2 flex max-h-[70dvh] min-w-[210px] flex-col gap-2 overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--surface)] py-2 shadow-lg">
 											<div className="flex shrink-0 flex-col gap-1 px-2">
+											{onOpenProfileLockDialog && (selectedConversation || activeLockPeerId != null) && (
+												<button
+													type="button"
+													onClick={() => {
+														setIsHeaderActionsMenuOpen(false);
+														onOpenProfileLockDialog({
+															conversationId: selectedConversation?.data.conversationId ?? null,
+															peerProfileId:
+																activeLockPeerId != null ? String(activeLockPeerId) : null,
+															peerDisplayName: displayName,
+														});
+													}}
+													className="flex items-center rounded-sm px-2 py-2 text-left text-sm text-[var(--text)] transition hover:bg-[var(--surface-2)]"
+												>
+													<Lock className="mr-2 h-4 w-4 opacity-70" />
+													<span className="flex flex-col">
+														<span>
+															{activeProfileLock ? "Manage Profile Lock" : "Lock to Profile…"}
+														</span>
+														{activeProfileLock && lockedOwnerLabel ? (
+															<span className="text-xs text-[var(--text-muted)]">
+																Locked to {lockedOwnerLabel}
+															</span>
+														) : null}
+													</span>
+												</button>
+											)}
 											{!isArchived && (
 											<button
 												type="button"
@@ -1463,6 +1536,33 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 												<RefreshCw className={`mr-2 h-4 w-4 opacity-70 ${isLoadingThread ? "animate-spin" : ""}`} />
 												{t("chat.refresh_messages", { defaultValue: "Refresh messages" })}
 											</button>
+											)}
+											{onOpenProfileLockDialog && (selectedConversation || activeLockPeerId != null) && (
+												<button
+													type="button"
+													onClick={() => {
+														setIsHeaderActionsMenuOpen(false);
+														onOpenProfileLockDialog({
+															conversationId: selectedConversation?.data.conversationId ?? null,
+															peerProfileId:
+																activeLockPeerId != null ? String(activeLockPeerId) : null,
+															peerDisplayName: displayName,
+														});
+													}}
+													className="flex items-center rounded-sm px-2 py-2 text-left text-sm text-[var(--text)] transition hover:bg-[var(--surface-2)]"
+												>
+													<Lock className="mr-2 h-4 w-4 opacity-70" />
+													<span className="flex flex-col">
+														<span>
+															{activeProfileLock ? "Manage Profile Lock" : "Lock to Profile…"}
+														</span>
+														{activeProfileLock && lockedOwnerLabel ? (
+															<span className="text-xs text-[var(--text-muted)]">
+																Locked to {lockedOwnerLabel}
+															</span>
+														) : null}
+													</span>
+												</button>
 											)}
 											{!isArchived && (
 											<button
@@ -1655,6 +1755,33 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 													? t("chat.unhide_conversation", { defaultValue: "Unhide" })
 													: t("chat.hide_conversation", { defaultValue: "Hide" })}
 											</button>
+											{onOpenProfileLockDialog && (selectedConversation || activeLockPeerId != null) && (
+												<button
+													type="button"
+													onClick={() => {
+														setIsHeaderActionsMenuOpen(false);
+														onOpenProfileLockDialog({
+															conversationId: selectedConversation?.data.conversationId ?? null,
+															peerProfileId:
+																activeLockPeerId != null ? String(activeLockPeerId) : null,
+															peerDisplayName: displayName,
+														});
+													}}
+													className="flex items-center rounded-sm px-2 py-2 text-left text-sm text-[var(--text)] transition hover:bg-[var(--surface-2)]"
+												>
+													<Lock className="mr-2 h-4 w-4 opacity-70" />
+													<span className="flex flex-col">
+														<span>
+															{activeProfileLock ? "Manage Profile Lock" : "Lock to Profile…"}
+														</span>
+														{activeProfileLock && lockedOwnerLabel ? (
+															<span className="text-xs text-[var(--text-muted)]">
+																Locked to {lockedOwnerLabel}
+															</span>
+														) : null}
+													</span>
+												</button>
+											)}
 											{!isArchived && (
 												<button
 													type="button"
@@ -1838,6 +1965,55 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 				);
 			})()}
 
+			{isLockedToOtherProfile && activeProfileLock ? (
+				<div className="flex flex-1 flex-col items-center justify-center gap-4 p-8 text-center">
+					<div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-500/15 text-amber-400">
+						<Lock className="h-8 w-8" />
+					</div>
+					<div className="max-w-xs space-y-1.5">
+						<p className="text-base font-semibold text-[var(--text)]">
+							Locked to {lockedOwnerLabel}
+						</p>
+						<p className="text-sm text-[var(--text-muted)]">
+							This chat is bound to profile #{activeProfileLock.allowedProfileId}. Switch to that profile to view messages or reply.
+						</p>
+					</div>
+					<div className="flex flex-wrap items-center justify-center gap-2">
+						{onSwitchProfileForLock &&
+						canSwitchToProfile?.(activeProfileLock.allowedProfileId) ? (
+							<button
+								type="button"
+								onClick={() =>
+									void onSwitchProfileForLock(activeProfileLock.allowedProfileId)
+								}
+								className="rounded-xl bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-[var(--accent-contrast)] transition hover:brightness-110"
+							>
+								Switch to {lockedOwnerLabel}
+							</button>
+						) : null}
+						{onOpenProfileLockDialog ? (
+							<button
+								type="button"
+								onClick={() =>
+									onOpenProfileLockDialog({
+										conversationId: selectedConversation?.data.conversationId ?? null,
+										peerProfileId:
+											activeLockPeerId != null ? String(activeLockPeerId) : null,
+										peerDisplayName:
+											selectedConversation?.data.name ??
+											activeProfileLock.peerDisplayName ??
+											null,
+									})
+								}
+								className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)] px-4 py-2 text-sm font-semibold text-[var(--text)] transition hover:border-[var(--accent)]"
+							>
+								Manage Lock
+							</button>
+						) : null}
+					</div>
+				</div>
+			) : (
+			<>
 			{selectedConversation ? (
 				isLoadingThread &&
 				threadConversationId !== selectedConversation.data.conversationId ? (
@@ -1868,7 +2044,11 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 						nowTimestamp={nowTimestamp}
 						messagePageKey={messagePageKey}
 						isLoadingOlderMessages={isLoadingOlderMessages}
+						isLoadingAllMessages={isLoadingAllMessages}
+						loadAllLoadedCount={loadAllLoadedCount}
 						loadThread={loadThread}
+						onLoadAllMessages={onLoadAllMessages}
+						onCancelLoadAllMessages={onCancelLoadAllMessages}
 						threadScrollContainerRef={threadScrollContainerRef}
 						handleThreadScroll={handleThreadScroll}
 						threadMessages={threadMessages}
@@ -2436,6 +2616,8 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 
 					</form>
 					)}
+			</>
+			)}
 
 					{pendingAttachmentFile ? (
 						<BottomDrawer

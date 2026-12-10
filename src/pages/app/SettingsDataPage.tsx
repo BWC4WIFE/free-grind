@@ -7,6 +7,7 @@ import {
 	Eye,
 	FileDown,
 	FileUp,
+	FolderOpen,
 	Loader2,
 	MessageSquareQuote,
 	RefreshCw,
@@ -52,6 +53,14 @@ import {
 import { loadEncounters } from "../../services/encounters";
 import { encountersToIcs } from "../../services/icsExport";
 import { deleteAllDownloadedMedia, getDownloadedMediaUsage, isAndroid, isIos } from "../../services/saveMedia";
+import {
+	pickAndRestorePersistentSnapshot,
+	pickPersistentBackupFolder,
+	readPersistentBackupConfig,
+	savePersistentSnapshot,
+	writePersistentBackupConfig,
+	type PersistentBackupConfig,
+} from "../../services/persistentSnapshot";
 import { loadSavedPhrases, parsePhrasesFromTxt, phrasesToTxt, saveSavedPhrases } from "../../services/savedPhrases";
 import { resetAllSettings } from "../../utils/resetSettings";
 import { useSettingsHighlight } from "../../hooks/useSettingsHighlight";
@@ -257,6 +266,83 @@ export function SettingsDataPage() {
 	const phrasesInputRef = useRef<HTMLInputElement>(null);
 
 	const [isExportingEncounters, setIsExportingEncounters] = useState(false);
+
+	const [persistentConfig, setPersistentConfig] = useState<PersistentBackupConfig>(() =>
+		readPersistentBackupConfig(),
+	);
+	const [isPickingSnapshotFolder, setIsPickingSnapshotFolder] = useState(false);
+	const [isSavingSnapshot, setIsSavingSnapshot] = useState(false);
+	const [isRestoringSnapshot, setIsRestoringSnapshot] = useState(false);
+
+	const handleToggleAutoSnapshot = (checked: boolean) => {
+		const updated = writePersistentBackupConfig({
+			...persistentConfig,
+			enabled: checked,
+		});
+		setPersistentConfig(updated);
+		if (checked && isAndroid() && !updated.androidDirUri) {
+			toast("Auto-backup enabled. Pick a persistent folder below for background reinstall backups.");
+		}
+	};
+
+	const handlePickSnapshotFolder = async () => {
+		setIsPickingSnapshotFolder(true);
+		try {
+			const updated = await pickPersistentBackupFolder();
+			if (updated) {
+				setPersistentConfig(updated);
+				toast.success(`Backup folder set: ${updated.folderLabel || "Selected Folder"}`);
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			toast.error(message || "Failed to select backup folder.");
+		} finally {
+			setIsPickingSnapshotFolder(false);
+		}
+	};
+
+	const handleSaveSnapshotNow = async () => {
+		if (userId == null) {
+			toast.error("Sign in first to save a snapshot.");
+			return;
+		}
+		setIsSavingSnapshot(true);
+		try {
+			const result = await savePersistentSnapshot(userId);
+			setPersistentConfig(readPersistentBackupConfig());
+			toast.success(`Saved snapshot to ${result.destination}`);
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			toast.error(message || "Snapshot failed.");
+		} finally {
+			setIsSavingSnapshot(false);
+		}
+	};
+
+	const handleRestoreFromSnapshotFolder = async () => {
+		if (userId == null) {
+			toast.error("Sign in first to restore a backup.");
+			return;
+		}
+		setIsRestoringSnapshot(true);
+		try {
+			const result = await pickAndRestorePersistentSnapshot(userId);
+			setPersistentConfig(readPersistentBackupConfig());
+			toast.success(
+				`Restored ${result.rowsImported} rows and ${result.locksRestored} profile locks from ${result.sourceLabel}`,
+			);
+			if (result.rowsImported > 0) {
+				window.location.reload();
+			}
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			if (message !== "cancelled") {
+				toast.error(message || "Failed to restore from backup folder.");
+			}
+		} finally {
+			setIsRestoringSnapshot(false);
+		}
+	};
 
 	useEffect(() => {
 		void loadSavedPhrases().then(setSavedPhrases);
@@ -1162,6 +1248,107 @@ export function SettingsDataPage() {
 									</p>
 								</div>
 								{isImporting ? (
+									<Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--text-muted)]" />
+								) : (
+									<Upload className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-50" />
+								)}
+							</button>
+						</div>
+					</div>
+
+					{/* Reinstall Persistence */}
+					<div>
+						<p className="mb-2 px-1 text-xs font-semibold uppercase tracking-widest text-[var(--text-muted)]">
+							{t("data_backup.reinstall_persistence", { defaultValue: "Reinstall Persistence" })}
+						</p>
+						<div className="surface-card overflow-hidden divide-y divide-[var(--border)]">
+							<ToggleRow
+								id="data-persistent-snapshot"
+								highlighted={highlightId === "data-persistent-snapshot"}
+								icon={<ShieldCheck className="h-5 w-5" />}
+								iconClass="bg-emerald-500/15 text-emerald-400"
+								label={t("data_backup.auto_external_backup", {
+									defaultValue: "Auto-backup to external folder",
+								})}
+								description={t("data_backup.auto_external_backup_desc", {
+									defaultValue:
+										"Keeps chats, settings, and profile locks in a folder outside the app so they survive APK reinstalls.",
+								})}
+								checked={persistentConfig.enabled}
+								onChange={handleToggleAutoSnapshot}
+							/>
+							<button
+								type="button"
+								onClick={() => void handlePickSnapshotFolder()}
+								disabled={isPickingSnapshotFolder}
+								className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors ${isPickingSnapshotFolder ? "opacity-50" : "hover:bg-[var(--surface-2)] active:bg-[var(--surface-2)]"}`}
+							>
+								<div className="shrink-0 rounded-2xl bg-sky-500/15 p-2.5 text-sky-400">
+									<FolderOpen className="h-5 w-5" />
+								</div>
+								<div className="min-w-0 flex-1">
+									<p className="text-sm font-semibold leading-snug">
+										{t("data_backup.persistent_folder", { defaultValue: "Persistent Backup Folder" })}
+									</p>
+									<p className="mt-0.5 truncate text-xs leading-snug text-[var(--text-muted)]">
+										{persistentConfig.folderLabel
+											? `Selected: ${persistentConfig.folderLabel}`
+											: isAndroid()
+												? "Not picked yet (manual snapshots use Downloads/FreeGrind/Backups)"
+												: "Downloads/FreeGrind/Backups"}
+									</p>
+								</div>
+								{isPickingSnapshotFolder ? (
+									<Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--text-muted)]" />
+								) : (
+									<FolderOpen className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-50" />
+								)}
+							</button>
+							<button
+								type="button"
+								onClick={() => void handleSaveSnapshotNow()}
+								disabled={isSavingSnapshot || userId == null}
+								className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors ${isSavingSnapshot || userId == null ? "opacity-50" : "hover:bg-[var(--surface-2)] active:bg-[var(--surface-2)]"}`}
+							>
+								<div className="shrink-0 rounded-2xl bg-teal-500/15 p-2.5 text-teal-400">
+									<RefreshCw className={`h-5 w-5 ${isSavingSnapshot ? "animate-spin" : ""}`} />
+								</div>
+								<div className="min-w-0 flex-1">
+									<p className="text-sm font-semibold leading-snug">
+										{t("data_backup.save_snapshot_now", { defaultValue: "Save Snapshot Now" })}
+									</p>
+									<p className="mt-0.5 text-xs leading-snug text-[var(--text-muted)]">
+										{persistentConfig.lastSnapshotAt
+											? `Last saved: ${new Date(persistentConfig.lastSnapshotAt).toLocaleString()}`
+											: "Write current chats DB and profile locks immediately."}
+									</p>
+								</div>
+								{isSavingSnapshot ? (
+									<Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--text-muted)]" />
+								) : (
+									<Download className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-50" />
+								)}
+							</button>
+							<button
+								type="button"
+								onClick={() => void handleRestoreFromSnapshotFolder()}
+								disabled={isRestoringSnapshot || userId == null}
+								className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors ${isRestoringSnapshot || userId == null ? "opacity-50" : "hover:bg-[var(--surface-2)] active:bg-[var(--surface-2)]"}`}
+							>
+								<div className="shrink-0 rounded-2xl bg-amber-500/15 p-2.5 text-amber-400">
+									<RotateCcw className="h-5 w-5" />
+								</div>
+								<div className="min-w-0 flex-1">
+									<p className="text-sm font-semibold leading-snug">
+										{t("data_backup.restore_from_folder", { defaultValue: "Restore from Backup Folder" })}
+									</p>
+									<p className="mt-0.5 text-xs leading-snug text-[var(--text-muted)]">
+										{t("data_backup.restore_from_folder_desc", {
+											defaultValue: "Pick your saved backup folder after a reinstall to import chats and locks.",
+										})}
+									</p>
+								</div>
+								{isRestoringSnapshot ? (
 									<Loader2 className="h-4 w-4 shrink-0 animate-spin text-[var(--text-muted)]" />
 								) : (
 									<Upload className="h-4 w-4 shrink-0 text-[var(--text-muted)] opacity-50" />

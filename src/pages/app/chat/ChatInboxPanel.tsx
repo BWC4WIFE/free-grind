@@ -1,4 +1,4 @@
-import { Archive, BellOff, Eye, EyeOff, Home, Loader2, MessageCircle, Pin, PinOff, Star, Trash2, Zap } from "lucide-react";
+import { Archive, BellOff, Eye, EyeOff, Home, Loader2, Lock, MessageCircle, Pin, PinOff, Star, Trash2, Zap } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -29,6 +29,12 @@ import { useAvatarCache } from "../../../hooks/useAvatarCache";
 import { resolveAvatarSrc } from "../../../services/avatarStore";
 import { useInboxSyncStatus } from "../../../hooks/useInboxSyncStatus";
 import { FEED_HEADER_OFFSET, FEED_MASK_GRADIENT_STOP } from "../../../config/design-config";
+import {
+	isChatLockedForProfile,
+	resolveLockedOwnerLabel,
+	useChatProfileLocks,
+	type ChatProfileLock,
+} from "../../../services/chatProfileLocks";
 
 /** Footer bar below the chat list's scroll area (not inside it) — reads as
  * part of the list (same border/background as a conversation row) rather
@@ -107,6 +113,7 @@ type ChatInboxPanelProps = ChatInboxHeaderProps & {
 	onTogglePinConversation: (conversationId: string, isPinned: boolean) => void | Promise<void>;
 	hiddenConversationIds: Set<string>;
 	onToggleHideConversation: (conversationId: string, isHidden: boolean) => void;
+	onOpenLockDialog?: (conversation: ConversationEntry) => void;
 	onDeleteConversation: (conversationId: string) => void | Promise<void>;
 	onDeleteConversationLocal: (conversationId: string) => void | Promise<void>;
 	isDeletingConversationId: string | null;
@@ -123,6 +130,7 @@ type ChatConversationRowProps = {
 	isTyping: boolean;
 	isArchived: boolean;
 	isDesktop: boolean;
+	profileLock?: ChatProfileLock | null;
 	onSelectConversation: (c: ConversationEntry) => void;
 	onViewProfile: (profileId: number) => void;
 	onOpenContextMenu: (conversation: ConversationEntry, isArchived: boolean, x: number, y: number) => void;
@@ -137,21 +145,25 @@ function ConversationContextMenu({
 	conversation,
 	isArchived,
 	isHidden,
+	hasProfileLock,
 	x,
 	y,
 	onClose,
 	onTogglePin,
 	onToggleHide,
+	onManageLock,
 	onDelete,
 }: {
 	conversation: ConversationEntry;
 	isArchived: boolean;
 	isHidden: boolean;
+	hasProfileLock: boolean;
 	x: number;
 	y: number;
 	onClose: () => void;
 	onTogglePin: () => void;
 	onToggleHide: () => void;
+	onManageLock?: () => void;
 	onDelete: () => void;
 }) {
 	const { t } = useTranslation();
@@ -221,6 +233,18 @@ function ConversationContextMenu({
 					? t("chat.unhide_conversation", { defaultValue: "Unhide" })
 					: t("chat.hide_conversation", { defaultValue: "Hide" })}
 			</button>
+			{onManageLock ? (
+				<button
+					type="button"
+					onClick={onManageLock}
+					className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-left text-sm text-[var(--text)] transition hover:bg-[var(--surface-2)]"
+				>
+					<Lock className="h-4 w-4" />
+					{hasProfileLock
+						? t("chat.manage_profile_lock", { defaultValue: "Manage Profile Lock" })
+						: t("chat.lock_to_profile", { defaultValue: "Lock to Profile…" })}
+				</button>
+			) : null}
 			<div className="-mx-2 mt-1 border-t border-[var(--border)] pt-1" />
 			<button
 				type="button"
@@ -246,6 +270,7 @@ function ChatConversationRow({
 	isTyping,
 	isArchived,
 	isDesktop,
+	profileLock,
 	onSelectConversation,
 	onViewProfile,
 	onOpenContextMenu,
@@ -399,6 +424,8 @@ function ChatConversationRow({
 	const databaseUnread = otherProfileId ? chatContactIndexByProfileId[otherProfileId]?.unreadCount ?? 0 : 0;
 	const apiUnread = conversation.data.unreadCount;
 	const readReceiptsHidden = isReadReceiptsHidden(conversation.data.conversationId);
+	const isLockedToOtherProfile = isChatLockedForProfile(profileLock, userId);
+	const lockedOwnerLabel = profileLock ? resolveLockedOwnerLabel(profileLock) : null;
 
 	return (
 		<div ref={ref} className={`relative overflow-hidden ${revealClass}`}>
@@ -504,6 +531,21 @@ function ChatConversationRow({
 										<EyeOff className="h-3.5 w-3.5 shrink-0 text-purple-400" />
 									</span>
 								)}
+								{profileLock ? (
+									<span
+										title={
+											isLockedToOtherProfile
+												? `Locked to ${lockedOwnerLabel}`
+												: `Locked to this profile (${lockedOwnerLabel})`
+										}
+									>
+										<Lock
+											className={`h-3.5 w-3.5 shrink-0 ${
+												isLockedToOtherProfile ? "text-amber-400" : "text-[var(--accent)]"
+											}`}
+										/>
+									</span>
+								) : null}
 								{otherParticipant?.profileId && presenceResults[otherParticipant.profileId] ? (
 									<FreeGrindBadge size="sm" variant="bare" title={t("profile_details.uses_free_grind")} />
 								) : null}
@@ -517,7 +559,11 @@ function ChatConversationRow({
 							<p className={`truncate text-sm ${
 								conversation.data.unreadCount > 0 ? "font-semibold text-[var(--text)]" : "text-[var(--text-muted)]"
 							}`}>
-								{isTyping ? (
+								{isLockedToOtherProfile ? (
+									<span className="italic text-amber-400/90">
+										Locked to {lockedOwnerLabel}
+									</span>
+								) : isTyping ? (
 									<span className="italic text-[var(--accent)]">{t("chat.typing")}</span>
 								) : (
 									getPreviewText(conversation, t)
@@ -584,12 +630,14 @@ export function ChatInboxPanel({
 	onTogglePinConversation,
 	hiddenConversationIds,
 	onToggleHideConversation,
+	onOpenLockDialog,
 	onDeleteConversation,
 	onDeleteConversationLocal,
 	isDeletingConversationId,
 }: ChatInboxPanelProps) {
 	const { t } = useTranslation();
 	useReadReceiptsChanged();
+	const { getLock } = useChatProfileLocks();
 	const lastScrollAtRef = useRef(0);
 	const lastRequestedPageRef = useRef<number | null>(null);
 	const [contextMenuState, setContextMenuState] = useState<{
@@ -810,6 +858,10 @@ export function ChatInboxPanel({
 														isTyping={typingConversationIds?.has(conversation.data.conversationId) ?? false}
 														isArchived={archivedConversationIds.has(conversation.data.conversationId)}
 														isDesktop={isDesktop}
+														profileLock={getLock({
+															conversationId: conversation.data.conversationId,
+															peerProfileId: getOtherParticipant(conversation, userId)?.profileId,
+														})}
 														onSelectConversation={onSelectConversation}
 														onViewProfile={onViewProfile}
 														onOpenContextMenu={(c, isArchived, x, y) =>
@@ -842,6 +894,12 @@ export function ChatInboxPanel({
 					conversation={contextMenuState.conversation}
 					isArchived={contextMenuState.isArchived}
 					isHidden={hiddenConversationIds.has(contextMenuState.conversation.data.conversationId)}
+					hasProfileLock={
+						getLock({
+							conversationId: contextMenuState.conversation.data.conversationId,
+							peerProfileId: getOtherParticipant(contextMenuState.conversation, userId)?.profileId,
+						}) !== null
+					}
 					x={contextMenuState.x}
 					y={contextMenuState.y}
 					onClose={() => setContextMenuState(null)}
@@ -858,6 +916,15 @@ export function ChatInboxPanel({
 							hiddenConversationIds.has(conversation.data.conversationId),
 						);
 					}}
+					onManageLock={
+						onOpenLockDialog
+							? () => {
+									const { conversation } = contextMenuState;
+									setContextMenuState(null);
+									onOpenLockDialog(conversation);
+								}
+							: undefined
+					}
 					onDelete={() => {
 						setContextMenuState(null);
 						requestDeleteConversation(contextMenuState.conversation, contextMenuState.isArchived);

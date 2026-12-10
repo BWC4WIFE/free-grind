@@ -20,6 +20,7 @@ import {
 	Info,
 	KeyRound,
 	Loader2,
+	Lock,
 	LogOut,
 	MapPin,
 	Megaphone,
@@ -33,6 +34,7 @@ import {
 	Shield,
 	SlidersHorizontal,
 	Terminal,
+	Unlock,
 	Users,
     Workflow,
 	UserPlus,
@@ -60,9 +62,11 @@ import {
 } from "../../utils/issueTelemetry";
 import { useAuth } from "../../contexts/useAuth";
 import { useApi } from "../../hooks/useApi";
+import { useApiFunctions } from "../../hooks/useApiFunctions";
 import { usePreferences } from "../../contexts/PreferencesContext";
 import { useInboxSyncStatus } from "../../hooks/useInboxSyncStatus";
-import type { InboxSyncStatus } from "../../services/inboxSync";
+import { RECENT_SYNC_BATCH_LIMIT, runInboxSync, type InboxSyncStatus } from "../../services/inboxSync";
+import { useChatProfileLocks, type ChatProfileLock } from "../../services/chatProfileLocks";
 import {
 	checkForHotswapUpdate,
 	getCurrentHotswapChannel,
@@ -663,6 +667,166 @@ function TokenExportDialog({
 	);
 }
 
+interface LockedChatsDialogProps {
+	isOpen: boolean;
+	locks: ChatProfileLock[];
+	accounts: ExportableAccountEntry[];
+	activeUserId: number | null;
+	resolveOwnerLabel: (lock: ChatProfileLock) => string;
+	onReassign: (lock: ChatProfileLock, nextProfileId: string, nextLabel: string) => void;
+	onUnlock: (lock: ChatProfileLock) => void;
+	onSwitchToOwner: (profileId: string) => void;
+	onClose: () => void;
+}
+
+function LockedChatsDialog({
+	isOpen,
+	locks,
+	accounts,
+	activeUserId,
+	resolveOwnerLabel,
+	onReassign,
+	onUnlock,
+	onSwitchToOwner,
+	onClose,
+}: LockedChatsDialogProps) {
+	const dialogRef = useRef<HTMLDialogElement>(null);
+
+	useEffect(() => {
+		const dialog = dialogRef.current;
+		if (!dialog) return;
+		if (isOpen && !dialog.open) {
+			dialog.showModal();
+		} else if (!isOpen && dialog.open) {
+			dialog.close();
+		}
+	}, [isOpen]);
+
+	useEffect(() => {
+		return () => {
+			const dialog = dialogRef.current;
+			if (dialog?.open) {
+				dialog.close();
+			}
+		};
+	}, []);
+
+	useEffect(() => {
+		const dialog = dialogRef.current;
+		if (!dialog) return;
+		const handleCancel = (event: Event) => {
+			event.preventDefault();
+			onClose();
+		};
+		dialog.addEventListener("cancel", handleCancel);
+		return () => dialog.removeEventListener("cancel", handleCancel);
+	}, [onClose]);
+
+	const activeIdStr = activeUserId != null ? String(activeUserId) : null;
+
+	return (
+		<dialog
+			ref={dialogRef}
+			className="fixed inset-0 m-auto h-fit w-[calc(100%-2rem)] max-w-md rounded-2xl border border-[var(--border)] bg-[color-mix(in_srgb,var(--surface)_92%,black_8%)] p-0 text-[var(--text)] shadow-2xl backdrop:bg-black/45"
+			onClick={(event) => {
+				if (event.target === dialogRef.current) onClose();
+			}}
+		>
+			<div className="p-4">
+				<div className="flex items-center justify-between gap-2">
+					<p className="text-sm font-semibold text-[var(--text)]">
+						Profile-Locked Chats ({locks.length})
+					</p>
+					<button
+						type="button"
+						onClick={onClose}
+						className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--text)]"
+					>
+						<X className="h-4 w-4" />
+					</button>
+				</div>
+				<p className="mt-1.5 text-xs leading-relaxed text-[var(--text-muted)]">
+					Chats locked to a specific profile cannot be opened or replied to while signed into another account.
+				</p>
+
+				<div className="mt-3 max-h-80 space-y-2 overflow-y-auto pr-0.5">
+					{locks.length === 0 ? (
+						<p className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 p-4 text-center text-xs text-[var(--text-muted)]">
+							No chats are currently locked. Long-press or open a chat header menu to lock any chat to a profile.
+						</p>
+					) : (
+						locks.map((lock) => {
+							const ownerLabel = resolveOwnerLabel(lock);
+							const isCurrentOwner = activeIdStr != null && lock.allowedProfileId === activeIdStr;
+							const canSwitch = !isCurrentOwner && accounts.some((a) => a.profileId === lock.allowedProfileId);
+							return (
+								<div
+									key={lock.id}
+									className="rounded-xl border border-[var(--border)] bg-[var(--surface-2)]/60 p-3"
+								>
+									<div className="flex items-start justify-between gap-2">
+										<div className="min-w-0">
+											<p className="truncate text-xs font-semibold text-[var(--text)]">
+												{lock.peerDisplayName ||
+													(lock.peerProfileId ? `Profile #${lock.peerProfileId}` : lock.conversationId)}
+											</p>
+											<p className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
+												Allowed: <span className="font-medium text-amber-400">{ownerLabel}</span>
+												{isCurrentOwner ? " (Current)" : ""}
+											</p>
+										</div>
+										<button
+											type="button"
+											onClick={() => onUnlock(lock)}
+											className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-red-500/30 bg-red-500/10 px-2 text-[11px] font-semibold text-red-400 transition hover:bg-red-500/20"
+										>
+											<Unlock className="h-3 w-3" />
+											<span>Unlock</span>
+										</button>
+									</div>
+
+									<div className="mt-2 flex flex-wrap items-center gap-2">
+										{accounts.length > 1 && (
+											<select
+												aria-label="Assign profile lock owner"
+												value={lock.allowedProfileId}
+												onChange={(event) => {
+													const nextId = event.target.value;
+													const match = accounts.find((a) => a.profileId === nextId);
+													onReassign(lock, nextId, match?.label || nextId);
+												}}
+												className="h-7 min-w-0 flex-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 text-[11px] text-[var(--text)]"
+											>
+												{!accounts.some((a) => a.profileId === lock.allowedProfileId) && (
+													<option value={lock.allowedProfileId}>{ownerLabel}</option>
+												)}
+												{accounts.map((acc) => (
+													<option key={acc.profileId} value={acc.profileId}>
+														{acc.label}
+													</option>
+												))}
+											</select>
+										)}
+										{canSwitch && (
+											<button
+												type="button"
+												onClick={() => onSwitchToOwner(lock.allowedProfileId)}
+												className="inline-flex h-7 shrink-0 items-center rounded-lg bg-[var(--accent)] px-2.5 text-[11px] font-semibold text-[var(--accent-contrast)] transition hover:brightness-110"
+											>
+												Switch
+											</button>
+										)}
+									</div>
+								</div>
+							);
+						})
+					)}
+				</div>
+			</div>
+		</dialog>
+	);
+}
+
 export function SettingsPage() {
 	const { t } = useTranslation();
 	const { userId, logout, savedAccounts, switchAccount, removeSavedAccount } = useAuth();
@@ -691,6 +855,15 @@ export function SettingsPage() {
 	const [logoutConfirmTarget, setLogoutConfirmTarget] = useState<"active" | string | null>(null);
 	const navigate = useNavigate();
 	const { callMethod, asAppError } = useApi();
+	const apiFunctions = useApiFunctions();
+	const {
+		locks: profileLocks,
+		lockChat,
+		unlockChat,
+		resolveOwnerLabel: resolveLockOwnerLabel,
+	} = useChatProfileLocks();
+	const [isLockedChatsModalOpen, setIsLockedChatsModalOpen] = useState(false);
+	const [isTriggeringInboxSync, setIsTriggeringInboxSync] = useState(false);
 	const { developerMode, showDebugInfo, setPreferences } = usePreferences();
 	const [previewAnnouncement, setPreviewAnnouncement] = useState(false);
 	const [previewOutdatedPrompt, setPreviewOutdatedPrompt] = useState(false);
@@ -898,6 +1071,25 @@ export function SettingsPage() {
 	const openTokenExportDialog = () => {
 		setSelectedTokenIds(new Set(exportableAccounts.map((a) => a.profileId)));
 		setIsTokenDialogOpen(true);
+	};
+
+	const handleSyncRecentChats = async () => {
+		if (userId == null || inboxSyncDisplay.active || isTriggeringInboxSync) return;
+		const targetUserId = userId;
+		setIsTriggeringInboxSync(true);
+		try {
+			await runInboxSync(
+				apiFunctions,
+				targetUserId,
+				() => userId === targetUserId,
+				{ maxChats: RECENT_SYNC_BATCH_LIMIT },
+			);
+			toast.success(`Synced up to ${RECENT_SYNC_BATCH_LIMIT} most recent chats.`);
+		} catch (error) {
+			toast.error(getErrorMessage(error, "Failed to sync recent chats."));
+		} finally {
+			setIsTriggeringInboxSync(false);
+		}
 	};
 
 	const handleCheckUpdates = async () => {
@@ -1357,34 +1549,52 @@ export function SettingsPage() {
 								</div>
 							</div>
 							<div className="min-w-0 flex-1">
-								<div className="flex items-center justify-between gap-2">
-									<p className="text-sm font-semibold leading-snug">{inboxSyncDisplay.title}</p>
-									{inboxSyncDisplay.progressPercent != null && (
-										<p className="shrink-0 text-xs font-semibold tabular-nums text-[var(--accent)]">
-											{inboxSyncDisplay.progressPercent}%
-										</p>
-									)}
-								</div>
-								<p className="mt-0.5 text-xs leading-snug tabular-nums text-[var(--text-muted)]">
-									{inboxSyncDisplay.description}
-								</p>
-								{inboxSyncDisplay.active && (
-									<div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
-										<div
-											className={
-												inboxSyncDisplay.progressPercent == null
-													? "h-full w-2/5 animate-progress-indeterminate rounded-full bg-[var(--accent)]"
-													: "h-full rounded-full bg-[var(--accent)] transition-all duration-300"
-											}
-											style={
-												inboxSyncDisplay.progressPercent != null
-													? { width: `${inboxSyncDisplay.progressPercent}%` }
-													: undefined
-											}
-										/>
+									<div className="flex items-center justify-between gap-2">
+										<p className="text-sm font-semibold leading-snug">{inboxSyncDisplay.title}</p>
+										{inboxSyncDisplay.progressPercent != null && (
+											<p className="shrink-0 text-xs font-semibold tabular-nums text-[var(--accent)]">
+												{inboxSyncDisplay.progressPercent}%
+											</p>
+										)}
 									</div>
-								)}
-							</div>
+									<p className="mt-0.5 text-xs leading-snug tabular-nums text-[var(--text-muted)]">
+										{inboxSyncDisplay.description}
+									</p>
+									{inboxSyncDisplay.active && (
+										<div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-2)]">
+											<div
+												className={
+													inboxSyncDisplay.progressPercent == null
+														? "h-full w-2/5 animate-progress-indeterminate rounded-full bg-[var(--accent)]"
+														: "h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+												}
+												style={
+													inboxSyncDisplay.progressPercent != null
+														? { width: `${inboxSyncDisplay.progressPercent}%` }
+														: undefined
+												}
+											/>
+										</div>
+									)}
+									<div className="mt-2.5">
+										<button
+											type="button"
+											onClick={() => void handleSyncRecentChats()}
+											disabled={userId == null || inboxSyncDisplay.active || isTriggeringInboxSync}
+											className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-2)] px-3 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] disabled:opacity-50"
+										>
+											<RefreshCcw className={`h-3.5 w-3.5 ${inboxSyncDisplay.active || isTriggeringInboxSync ? "animate-spin" : ""}`} />
+											<span>
+												{inboxSyncDisplay.active || isTriggeringInboxSync
+													? t("settings.syncing_recent_chats", { defaultValue: "Syncing Recent…" })
+													: t("settings.sync_recent_chats", {
+															defaultValue: "Sync Recent ({{count}})",
+															count: RECENT_SYNC_BATCH_LIMIT,
+														})}
+											</span>
+										</button>
+									</div>
+								</div>
 						</div>
 						{navRow(
 							() => navigate("/settings/albums"),
@@ -1400,6 +1610,20 @@ export function SettingsPage() {
 				<div>
 					<p className="mb-2 px-1 text-xs font-semibold uppercase tracking-widest text-[var(--text-muted)]">Safety</p>
 					<div className="surface-card overflow-hidden divide-y divide-[var(--border)]">
+						{navRow(
+							() => setIsLockedChatsModalOpen(true),
+							<Lock className="h-5 w-5" />,
+							"bg-amber-500/15 text-amber-400",
+							profileLocks.length > 0
+								? t("settings.locked_chats_count", {
+										defaultValue: "Locked Chats ({{count}})",
+										count: profileLocks.length,
+									})
+								: t("settings.locked_chats", { defaultValue: "Locked Chats" }),
+							t("settings.locked_chats_desc", {
+								defaultValue: "Manage chats restricted to specific saved profiles",
+							}),
+						)}
 						{navRow(
 							() => navigate("/settings/blocked"),
 							<UserX className="h-5 w-5" />,
@@ -1865,6 +2089,36 @@ export function SettingsPage() {
 			<CrossAccountUiSettingsModal
 				isOpen={isCrossAccountModalOpen}
 				onClose={() => setIsCrossAccountModalOpen(false)}
+			/>
+
+			<LockedChatsDialog
+				isOpen={isLockedChatsModalOpen}
+				locks={profileLocks}
+				accounts={exportableAccounts}
+				activeUserId={userId}
+				resolveOwnerLabel={resolveLockOwnerLabel}
+				onReassign={(lock, nextProfileId, nextLabel) => {
+					lockChat({
+						conversationId: lock.conversationId,
+						peerProfileId: lock.peerProfileId,
+						peerDisplayName: lock.peerDisplayName,
+						allowedProfileId: nextProfileId,
+						allowedProfileLabel: nextLabel,
+					});
+					toast.success(`Lock reassigned to ${nextLabel}`);
+				}}
+				onUnlock={(lock) => {
+					unlockChat({
+						conversationId: lock.conversationId,
+						peerProfileId: lock.peerProfileId,
+					});
+					toast.success("Chat profile lock removed");
+				}}
+				onSwitchToOwner={(profileId) => {
+					setIsLockedChatsModalOpen(false);
+					void handleSwitchAccount(profileId);
+				}}
+				onClose={() => setIsLockedChatsModalOpen(false)}
 			/>
 		</section>
 	);

@@ -65,7 +65,11 @@ type ChatThreadMessagesProps = {
 	nowTimestamp: number;
 	messagePageKey: string | null;
 	isLoadingOlderMessages: boolean;
+	isLoadingAllMessages?: boolean;
+	loadAllLoadedCount?: number;
 	loadThread: (args: { conversationId: string; older: boolean }) => void | Promise<void>;
+	onLoadAllMessages?: (conversationId: string) => void | Promise<void>;
+	onCancelLoadAllMessages?: () => void;
 	threadScrollContainerRef: { current: HTMLDivElement | null };
 	handleThreadScroll: (event: React.UIEvent<HTMLDivElement>) => void;
 	threadMessages: UiMessage[];
@@ -295,7 +299,11 @@ export function ChatThreadMessages({
 	nowTimestamp,
 	messagePageKey,
 	isLoadingOlderMessages,
+	isLoadingAllMessages = false,
+	loadAllLoadedCount = 0,
 	loadThread,
+	onLoadAllMessages,
+	onCancelLoadAllMessages,
 	threadScrollContainerRef,
 	handleThreadScroll,
 	threadMessages,
@@ -859,19 +867,49 @@ export function ChatThreadMessages({
 			className="flex flex-1 flex-col overflow-x-hidden overflow-y-auto"
 		>
             {messagePageKey ? (
-                <button
-                    type="button"
-                    onClick={() =>
-                        void loadThread({
-                            conversationId: selectedConversation.data.conversationId,
-                            older: true,
-                        })
-                    }
-                    disabled={isLoadingOlderMessages}
-                    className="mx-auto mb-3 rounded-xl border border-[var(--border)] px-3 py-1 text-xs text-[var(--text-muted)] transition hover:border-[var(--accent)] disabled:opacity-60"
-                >
-                    {isLoadingOlderMessages ? t("chat.loading") : t("chat.load_older_messages")}
-                </button>
+                <div className="mx-auto mb-3 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                        type="button"
+                        onClick={() =>
+                            void loadThread({
+                                conversationId: selectedConversation.data.conversationId,
+                                older: true,
+                            })
+                        }
+                        disabled={isLoadingOlderMessages || isLoadingAllMessages}
+                        className="rounded-xl border border-[var(--border)] px-3 py-1 text-xs text-[var(--text-muted)] transition hover:border-[var(--accent)] disabled:opacity-60"
+                    >
+                        {isLoadingOlderMessages && !isLoadingAllMessages
+                            ? t("chat.loading")
+                            : t("chat.load_older_messages")}
+                    </button>
+                    {onLoadAllMessages ? (
+                        isLoadingAllMessages ? (
+                            <button
+                                type="button"
+                                onClick={onCancelLoadAllMessages}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--accent)]/60 bg-[var(--accent)]/10 px-3 py-1 text-xs font-semibold text-[var(--text)]"
+                            >
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                                {t("chat.loading_all_messages", {
+                                    defaultValue: "Loading ({{count}}) · Cancel",
+                                    count: loadAllLoadedCount,
+                                })}
+                            </button>
+                        ) : (
+                            <button
+                                type="button"
+                                onClick={() =>
+                                    void onLoadAllMessages(selectedConversation.data.conversationId)
+                                }
+                                disabled={isLoadingOlderMessages}
+                                className="rounded-xl border border-[var(--border)] px-3 py-1 text-xs font-semibold text-[var(--text)] transition hover:border-[var(--accent)] disabled:opacity-60"
+                            >
+                                {t("chat.load_all_messages", { defaultValue: "Load all" })}
+                            </button>
+                        )
+                    ) : null}
+                </div>
             ) : null}
 
             <div className={`flex flex-col gap-2 ${!isDesktop ? "px-[var(--app-px)] pt-4" : ""}`}>

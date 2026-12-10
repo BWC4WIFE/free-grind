@@ -24,6 +24,8 @@ import {
 	setActiveChatDbUser,
 } from "../services/chatDb";
 import { syncMasterDatabase } from "../services/backupRestore";
+import { CHAT_PROFILE_LOCKS_CHANGED_EVENT } from "../services/chatProfileLocks";
+import { scheduleAutoSnapshot } from "../services/persistentSnapshot";
 import { setActiveInterestStoreUser } from "../services/interestViewsStore";
 import { clearAllCaches } from "../pages/app/gridpage/cache";
 import { loadAutomationCache, resetAutomationCache } from "../utils/autoblock";
@@ -33,6 +35,12 @@ import { loadSeenCache, resetSeenCache } from "../services/seenStore";
 import { runInboxSync } from "../services/inboxSync";
 import { runTapsAutomationSync } from "../services/tapsSync";
 import { syncSavedPhrasesFromServer } from "../services/savedPhrases";
+import { primeLocalNotifications } from "../services/localNotify";
+import {
+	isChatNotificationsEnabled,
+	isTapNotificationsEnabled,
+	syncNotificationSettingsToNative,
+} from "../utils/notificationSettings";
 import {
 	isFastModeEnabled,
 	isMasterArchiveEnabled,
@@ -578,6 +586,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			return;
 		}
 
+		syncNotificationSettingsToNative();
+		if (isChatNotificationsEnabled() || isTapNotificationsEnabled()) {
+			void primeLocalNotifications();
+		}
+
 		void apiFunctions.registerPresence(state.userId);
 	}, [state.userId, state.isLoading, apiFunctions]);
 
@@ -595,6 +608,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 			window.removeEventListener("fg:token-expired", onTokenExpired);
 		};
 	}, []);
+
+	// Queue a throttled external persistent snapshot whenever chat-to-profile locks change.
+	useEffect(() => {
+		if (state.isLoading || !state.userId) {
+			return;
+		}
+		const activeUserId = state.userId;
+		const onLocksChanged = () => {
+			scheduleAutoSnapshot(activeUserId);
+		};
+		window.addEventListener(CHAT_PROFILE_LOCKS_CHANGED_EVENT, onLocksChanged);
+		return () => {
+			window.removeEventListener(CHAT_PROFILE_LOCKS_CHANGED_EVENT, onLocksChanged);
+		};
+	}, [state.isLoading, state.userId]);
 
 	// Receive Android native FCM token and sync it to Grindr once authenticated.
 	useEffect(() => {

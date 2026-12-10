@@ -1,4 +1,4 @@
-import { Images } from "lucide-react";
+import { Images, Lock, X } from "lucide-react";
 import {
 	type FormEvent,
 	useCallback,
@@ -38,6 +38,14 @@ import {
 	type ChatArchiveStateChangeDetail,
 } from "../../services/conversationArchive";
 import { mergeArchivedConversationIntoActive } from "../../services/conversationMerge";
+import {
+	getChatProfileLock,
+	isChatLockedForProfile,
+	removeChatProfileLock,
+	resolveLockedOwnerLabel,
+	setChatProfileLock,
+} from "../../services/chatProfileLocks";
+import { getSavedAccountProfile } from "../../services/savedAccountProfiles";
 import { classifyProfileAccess } from "../../utils/profileAccessStatus";
 import type { BlockState } from "../../types/chat-db";
 import {
@@ -287,7 +295,15 @@ export function ChatPage() {
 	const { data: myProfile } = useMyOwnProfile();
 	const profileImageHash = useMemo(() => getProfilePhotoHash(myProfile), [myProfile]);
 	const { unitsPreset, showAlbumSensitiveContentWarning, sortDrawerMediaByFrequency, defaultExpiringPhotos, openAlbumAsBottomSheet } = usePreferences();
-	const { userId, settingsReady } = useAuth();
+	const { userId, settingsReady, savedAccounts, switchAccount } = useAuth();
+	const [isLoadingAllMessages, setIsLoadingAllMessages] = useState(false);
+	const [loadAllLoadedCount, setLoadAllLoadedCount] = useState(0);
+	const loadAllCancelRef = useRef<{ aborted: boolean; conversationId: string } | null>(null);
+	const [lockDialogTarget, setLockDialogTarget] = useState<{
+		conversationId: string | null;
+		peerProfileId: string | null;
+		peerDisplayName: string | null;
+	} | null>(null);
 	const { prefs: appModePrefs } = useAppModePrefs();
 	const isDesktop = useDesktopBreakpoint();
 	const isChatDualPane = useCanFitDualPane();
@@ -4797,6 +4813,15 @@ export function ChatPage() {
 				? (getOtherParticipant(selectedConversation, userId)?.profileId ?? null)
 				: targetProfileId;
 
+			const existingLock = getChatProfileLock({
+				conversationId: selectedConversation?.data.conversationId ?? null,
+				peerProfileId: targetProfileIdValue,
+			});
+			if (isChatLockedForProfile(existingLock, userId)) {
+				toast.error(`This chat is locked to ${resolveLockedOwnerLabel(existingLock!)}.`);
+				return;
+			}
+
 			if (!targetProfileIdValue) {
 				toast.error(t("chat.errors.missing_recipient"));
 				return;
@@ -4962,6 +4987,15 @@ export function ChatPage() {
 				? (getOtherParticipant(selectedConversation, userId)?.profileId ?? null)
 				: targetProfileId;
 
+			const existingLock = getChatProfileLock({
+				conversationId: selectedConversation?.data.conversationId ?? null,
+				peerProfileId: targetProfileIdValue,
+			});
+			if (isChatLockedForProfile(existingLock, userId)) {
+				toast.error(`This chat is locked to ${resolveLockedOwnerLabel(existingLock!)}.`);
+				return;
+			}
+
 			if (!targetProfileIdValue) {
 				toast.error(t("chat.errors.missing_recipient"));
 				return;
@@ -5018,6 +5052,15 @@ export function ChatPage() {
 			const targetProfileIdValue = selectedConversation
 				? (getOtherParticipant(selectedConversation, userId)?.profileId ?? null)
 				: targetProfileId;
+
+			const existingLock = getChatProfileLock({
+				conversationId: selectedConversation?.data.conversationId ?? null,
+				peerProfileId: targetProfileIdValue,
+			});
+			if (isChatLockedForProfile(existingLock, userId)) {
+				toast.error(`This chat is locked to ${resolveLockedOwnerLabel(existingLock!)}.`);
+				return;
+			}
 
 			if (!targetProfileIdValue) {
 				toast.error(t("chat.errors.missing_recipient"));
@@ -5394,6 +5437,17 @@ export function ChatPage() {
 
 	const confirmAttachmentFile = useCallback(
 		(file: File) => {
+			const peerId = selectedConversation
+				? (getOtherParticipant(selectedConversation, userId)?.profileId ?? targetProfileId)
+				: targetProfileId;
+			const existingLock = getChatProfileLock({
+				conversationId: selectedConversation?.data.conversationId ?? null,
+				peerProfileId: peerId,
+			});
+			if (isChatLockedForProfile(existingLock, userId)) {
+				toast.error(`This chat is locked to ${resolveLockedOwnerLabel(existingLock!)}.`);
+				return;
+			}
 			void sendMediaAttachment(file, {
 				looping: attachmentLooping,
 				takenOnGrindr: attachmentTakenOnGrindr,
@@ -5406,7 +5460,16 @@ export function ChatPage() {
 			setAttachmentAddToDrawer(false);
 			setAttachmentMaxViews(2147483647);
 		},
-		[attachmentLooping, attachmentMaxViews, attachmentTakenOnGrindr, attachmentAddToDrawer, sendMediaAttachment],
+		[
+			attachmentLooping,
+			attachmentMaxViews,
+			attachmentTakenOnGrindr,
+			attachmentAddToDrawer,
+			selectedConversation,
+			sendMediaAttachment,
+			targetProfileId,
+			userId,
+		],
 	);
 
 	const sendAudioBlob = useCallback(async (blob: Blob, durationMs: number) => {
@@ -5721,6 +5784,15 @@ export function ChatPage() {
             ? getOtherParticipant(selectedConversation, userId)
             : null;
         const recipientProfileId = targetProfile?.profileId ?? targetProfileId;
+
+        const existingLock = getChatProfileLock({
+            conversationId: selectedConversation?.data.conversationId ?? null,
+            peerProfileId: recipientProfileId,
+        });
+        if (isChatLockedForProfile(existingLock, userId)) {
+            toast.error(`This chat is locked to ${resolveLockedOwnerLabel(existingLock!)}.`);
+            return;
+        }
 
         if (!recipientProfileId) {
             toast.error(t("chat.errors.album_share_missing_recipient"));
@@ -6513,6 +6585,14 @@ export function ChatPage() {
 			onTogglePinConversation={togglePinConversation}
 			hiddenConversationIds={hiddenConversationIds}
 			onToggleHideConversation={toggleHideConversation}
+			onOpenLockDialog={(conversation) => {
+				const other = getOtherParticipant(conversation, userId);
+				setLockDialogTarget({
+					conversationId: conversation.data.conversationId,
+					peerProfileId: other?.profileId != null ? String(other.profileId) : null,
+					peerDisplayName: conversation.data.name ?? null,
+				});
+			}}
 			onDeleteConversation={deleteConversationFromChat}
 			onDeleteConversationLocal={deleteConversationLocalOnly}
 			isDeletingConversationId={isDeletingConversationId}
@@ -6571,6 +6651,50 @@ export function ChatPage() {
 			handleThreadScroll={handleThreadScroll}
 			messagePageKey={messagePageKey}
 			isLoadingOlderMessages={isLoadingOlderMessages}
+			isLoadingAllMessages={isLoadingAllMessages}
+			loadAllLoadedCount={loadAllLoadedCount}
+			onLoadAllMessages={async (conversationId: string) => {
+				if (loadAllCancelRef.current && !loadAllCancelRef.current.aborted) {
+					return;
+				}
+				const token = { aborted: false, conversationId };
+				loadAllCancelRef.current = token;
+				setIsLoadingAllMessages(true);
+				setLoadAllLoadedCount(threadMessagesRef.current.length);
+				try {
+					let pages = 0;
+					while (
+						!token.aborted &&
+						pages < 500 &&
+						selectedConversationIdRef.current === conversationId &&
+						messagePageKeyRef.current != null
+					) {
+						const prevKey = messagePageKeyRef.current;
+						await loadThread({ conversationId, older: true });
+						pages += 1;
+						setLoadAllLoadedCount(threadMessagesRef.current.length);
+						if (messagePageKeyRef.current === prevKey) {
+							break;
+						}
+						await new Promise((resolve) => setTimeout(resolve, 150));
+					}
+				} finally {
+					if (loadAllCancelRef.current === token) {
+						loadAllCancelRef.current = null;
+					}
+					setIsLoadingAllMessages(false);
+				}
+			}}
+			onCancelLoadAllMessages={() => {
+				if (loadAllCancelRef.current) {
+					loadAllCancelRef.current.aborted = true;
+				}
+			}}
+			onOpenProfileLockDialog={(target) => setLockDialogTarget(target)}
+			onSwitchProfileForLock={(targetProfileIdToSwitch) => switchAccount(targetProfileIdToSwitch)}
+			canSwitchToProfile={(targetProfileIdToCheck) =>
+				savedAccounts.some((acc) => acc.profileId === targetProfileIdToCheck)
+			}
 			threadMessages={threadMessages}
 			threadLastReadTimestamp={threadLastReadTimestamp}
 			messageElementRefs={messageElementRefs}
@@ -6796,6 +6920,124 @@ export function ChatPage() {
 					);
 				}}
 			/>
+			{lockDialogTarget ? (() => {
+				const currentLock = getChatProfileLock({
+					conversationId: lockDialogTarget.conversationId,
+					peerProfileId: lockDialogTarget.peerProfileId,
+				});
+				const candidates = new Map<string, { profileId: string; label: string }>();
+				if (userId != null) {
+					const activeId = String(userId);
+					const cached = getSavedAccountProfile(activeId);
+					candidates.set(activeId, {
+						profileId: activeId,
+						label: cached.displayName?.trim() || `Profile #${activeId}`,
+					});
+				}
+				for (const acc of savedAccounts) {
+					const cached = getSavedAccountProfile(acc.profileId);
+					candidates.set(acc.profileId, {
+						profileId: acc.profileId,
+						label:
+							cached.displayName?.trim() ||
+							acc.email?.trim() ||
+							`Profile #${acc.profileId}`,
+					});
+				}
+				return (
+					<div
+						className="fixed inset-0 z-[95] flex items-center justify-center bg-black/60 p-4"
+						onClick={() => setLockDialogTarget(null)}
+					>
+						<div
+							className="surface-card w-full max-w-sm space-y-4 p-5 shadow-2xl"
+							onClick={(e) => e.stopPropagation()}
+						>
+							<div className="flex items-start justify-between gap-3">
+								<div className="flex items-center gap-2.5">
+									<div className="rounded-xl bg-[var(--surface-2)] p-2 text-[var(--accent)]">
+										<Lock className="h-4 w-4" />
+									</div>
+									<div>
+										<h2 className="text-base font-semibold text-[var(--text)]">
+											Lock Chat to Profile
+										</h2>
+										<p className="text-xs text-[var(--text-muted)]">
+											{lockDialogTarget.peerDisplayName ||
+												lockDialogTarget.conversationId ||
+												"Selected chat"}
+										</p>
+									</div>
+								</div>
+								<button
+									type="button"
+									onClick={() => setLockDialogTarget(null)}
+									className="rounded-lg p-1 text-[var(--text-muted)] hover:text-[var(--text)]"
+									aria-label="Close"
+								>
+									<X className="h-4 w-4" />
+								</button>
+							</div>
+							<p className="text-xs leading-relaxed text-[var(--text-muted)]">
+								Only the chosen profile will be able to open messages or reply to this chat.
+							</p>
+							<div className="grid gap-2">
+								{Array.from(candidates.values()).map((candidate) => {
+									const isCurrentAllowed = currentLock?.allowedProfileId === candidate.profileId;
+									const isActiveUser = userId != null && String(userId) === candidate.profileId;
+									return (
+										<button
+											key={candidate.profileId}
+											type="button"
+											onClick={() => {
+												setChatProfileLock({
+													conversationId: lockDialogTarget.conversationId,
+													peerProfileId: lockDialogTarget.peerProfileId,
+													peerDisplayName: lockDialogTarget.peerDisplayName,
+													allowedProfileId: candidate.profileId,
+													allowedProfileLabel: candidate.label,
+												});
+												setLockDialogTarget(null);
+												toast.success(`Locked chat to ${candidate.label}`);
+											}}
+											className={`flex items-center justify-between rounded-xl border px-3 py-2.5 text-left text-sm transition ${
+												isCurrentAllowed
+													? "border-[var(--accent)] bg-[var(--accent)]/10 font-semibold"
+													: "border-[var(--border)] bg-[var(--surface-2)] hover:border-[var(--accent)]"
+											}`}
+										>
+											<span className="truncate">
+												{candidate.label}
+												{isActiveUser ? " (Active)" : ""}
+											</span>
+											<span className="shrink-0 text-xs text-[var(--text-muted)]">
+												#{candidate.profileId}
+											</span>
+										</button>
+									);
+								})}
+							</div>
+							{currentLock ? (
+								<button
+									type="button"
+									onClick={() => {
+										removeChatProfileLock({
+											id: currentLock.id,
+											conversationId: lockDialogTarget.conversationId,
+											peerProfileId: lockDialogTarget.peerProfileId,
+										});
+										setLockDialogTarget(null);
+										toast.success("Chat profile lock removed");
+									}}
+									className="w-full rounded-xl border border-red-500/40 bg-red-500/10 py-2 text-xs font-semibold text-red-400 transition hover:bg-red-500/20"
+								>
+									Unlock Chat (Allow Any Profile)
+								</button>
+							) : null}
+						</div>
+					</div>
+				);
+			})() : null}
 		</section>
 	);
 }

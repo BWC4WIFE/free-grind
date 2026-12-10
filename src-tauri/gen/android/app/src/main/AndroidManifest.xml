@@ -22,6 +22,10 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
     <application
+        android:name=".FreeGrindApplication"
+        android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:networkSecurityConfig="@xml/network_security_config"

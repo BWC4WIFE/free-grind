@@ -52,18 +52,15 @@ import {
 	CHAT_SYSTEM_MESSAGE_EVENT,
 } from "./conversationArchive";
 import type { Message } from "../types/messages";
+import { scheduleAutoSnapshot } from "./persistentSnapshot";
 
 type ApiFunctions = ReturnType<typeof createApiFunctions>;
 
 const INBOX_SYNC_DONE_SETTING_KEY = "inboxSyncCompletedV1";
-// Only meaningful while the initial full walk (hasCompletedFullSync === false)
-// hasn't finished yet — the page to resume the list-walk from next time,
-// so an app restart partway through page 40 of 100 continues at 40 instead
-// of re-walking 1..40 again. Irrelevant once hasCompletedFullSync is true,
-// since incremental runs already stop early via the pageHadChange check.
 const INBOX_SYNC_RESUME_PAGE_SETTING_KEY = "inboxSyncResumePageV1";
-const PAGE_DELAY_MS = 400;
-const MESSAGE_FETCH_DELAY_MS = 2_500;
+export const RECENT_SYNC_BATCH_LIMIT = 25;
+const PAGE_DELAY_MS = 350;
+const MESSAGE_FETCH_DELAY_MS = 600;
 
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -126,6 +123,7 @@ export function runInboxSync(
 	apiFunctions: ApiFunctions,
 	userId: number,
 	isStillActive: () => boolean,
+	options?: { maxChats?: number },
 ): Promise<void> {
 	const existing = inFlightByUser.get(userId);
 	if (existing) {
@@ -135,8 +133,9 @@ export function runInboxSync(
 	currentToken += 1;
 	const myToken = currentToken;
 	const isStale = () => myToken !== currentToken || !isStillActive();
+	const maxChats = Math.max(1, options?.maxChats ?? RECENT_SYNC_BATCH_LIMIT);
 
-	const promise = doSync(apiFunctions, userId, isStale).finally(() => {
+	const promise = doSync(apiFunctions, userId, isStale, maxChats).finally(() => {
 		inFlightByUser.delete(userId);
 	});
 	inFlightByUser.set(userId, promise);
@@ -147,6 +146,7 @@ async function doSync(
 	apiFunctions: ApiFunctions,
 	userId: number,
 	isStale: () => boolean,
+	maxChats: number,
 ): Promise<void> {
 	try {
 		const hasCompletedFullSync = await chatDb.getSetting<boolean>(INBOX_SYNC_DONE_SETTING_KEY);
@@ -154,21 +154,14 @@ async function doSync(
 			return;
 		}
 
-		const resumePage = hasCompletedFullSync
-			? null
-			: await chatDb.getSetting<number>(INBOX_SYNC_RESUME_PAGE_SETTING_KEY);
-		if (isStale()) {
-			return;
-		}
-
-		appLog.info("[inbox-sync] starting sync", { userId, hasCompletedFullSync, resumePage });
+		appLog.info("[inbox-sync] starting batched sync", { userId, maxChats });
 		setStatus(userId, { phase: "syncing_list", conversationsSoFar: 0, changedSoFar: 0 });
 
 		let conversationsSeen = 0;
 		const changedConversations: { conversationId: string; lastActivityTimestamp: number | null }[] = [];
 
-		let page: number | null = resumePage ?? 1;
-		while (page != null) {
+		let page: number | null = 1;
+		while (page != null && conversationsSeen < maxChats && changedConversations.length < maxChats) {
 			if (isStale()) {
 				return;
 			}
@@ -176,6 +169,7 @@ async function doSync(
 			const response = await apiFunctions.listConversations({ page });
 
 			const contactEntries = response.entries
+				.slice(0, Math.max(0, maxChats - conversationsSeen))
 				.map((entry) => {
 					const other = getOtherParticipant(entry, userId);
 					if (!other?.profileId) {
@@ -202,13 +196,11 @@ async function doSync(
 				if (isStale()) {
 					return;
 				}
+				if (conversationsSeen >= maxChats || changedConversations.length >= maxChats) {
+					break;
+				}
 
 				const existing = await chatDb.getConversation(entry.data.conversationId).catch(() => null);
-				// "Changed" means either the metadata moved, or messages were never
-				// actually fetched for the conversation's current state — the
-				// latter is what makes a sync interrupted mid-message-fetch resume
-				// correctly instead of silently skipping conversations whose row
-				// got upserted but whose messages never landed.
 				const isNewOrChanged =
 					!existing ||
 					existing.entry.data.lastActivityTimestamp !== entry.data.lastActivityTimestamp ||
@@ -221,15 +213,6 @@ async function doSync(
 						appLog.warn("[inbox-sync] failed to persist conversation", error);
 					});
 
-				// This conversation showing up here at all means the server can
-				// still produce it — the same "reappeared" signal ChatPage's
-				// foreground /v4/inbox poll uses to clear a stale block-related
-				// archive. Without this, a block/unblock that happens on another
-				// device while this device's WS is disconnected (so neither the
-				// live WS path nor the foreground poll ever saw it) leaves the
-				// conversation archived — with a stale "blocked" block_state, and
-				// so a stale unblock button — forever, even though this background
-				// sync just fetched its latest messages successfully.
 				if (existing?.archived) {
 					const message = await reconcileReappearedConversation(
 						entry.data.conversationId,
@@ -260,14 +243,14 @@ async function doSync(
 				changedSoFar: changedConversations.length,
 			});
 
-			if (response.entries.length === 0) {
+			if (
+				response.entries.length === 0 ||
+				conversationsSeen >= maxChats ||
+				changedConversations.length >= maxChats
+			) {
 				break;
 			}
 
-			// Once a full walk has happened before, the inbox's sort order
-			// (pinned, then most-recently-active first) guarantees a page with
-			// no new/updated entries means every page after it is unchanged
-			// too — stop instead of re-walking the whole inbox every launch.
 			if (hasCompletedFullSync && !pageHadChange) {
 				break;
 			}
@@ -275,9 +258,6 @@ async function doSync(
 			page = response.nextPage ?? null;
 			if (page == null) {
 				break;
-			}
-			if (!hasCompletedFullSync) {
-				await chatDb.setSetting(INBOX_SYNC_RESUME_PAGE_SETTING_KEY, page);
 			}
 			await sleep(PAGE_DELAY_MS);
 		}
@@ -345,6 +325,7 @@ async function doSync(
 				conversations: totalConversations,
 				changed: changedConversations.length,
 			});
+			scheduleAutoSnapshot(userId);
 		}
 	} catch (error) {
 		appLog.error("[inbox-sync] sync failed", { userId, error });

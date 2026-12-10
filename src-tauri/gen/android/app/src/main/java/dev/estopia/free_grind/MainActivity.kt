@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.animation.Animator
 import android.animation.ObjectAnimator
 import android.app.Dialog
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
@@ -17,9 +16,12 @@ import android.os.Handler
 import android.os.Build
 import android.os.Bundle
 import android.os.Looper
+import android.os.PowerManager
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -75,9 +77,66 @@ class MainActivity : TauriActivity() {
      * isOnTapsScreen already covers). All default to true so an install that
      * hasn't synced these yet keeps today's always-on behavior.
      */
+    private const val NOTIFICATION_PREFS_NAME = "fg_notification_prefs"
+    private const val REQUEST_POST_NOTIFICATIONS = 1001
+
     @Volatile var chatNotificationsEnabled: Boolean = true
     @Volatile var tapNotificationsEnabled: Boolean = true
     @Volatile var foregroundNotificationsEnabled: Boolean = true
+
+    fun loadPersistedNotificationPreferences(context: Context) {
+      try {
+        val prefs = context.applicationContext.getSharedPreferences(NOTIFICATION_PREFS_NAME, Context.MODE_PRIVATE)
+        chatNotificationsEnabled = prefs.getBoolean("chatEnabled", true)
+        tapNotificationsEnabled = prefs.getBoolean("tapsEnabled", true)
+        foregroundNotificationsEnabled = prefs.getBoolean("foregroundEnabled", true)
+      } catch (t: Throwable) {
+        Log.w("FCM", "Failed to read persisted notification preferences", t)
+      }
+    }
+
+    fun savePersistedNotificationPreferences(
+      context: Context,
+      chat: Boolean,
+      taps: Boolean,
+      foreground: Boolean,
+    ) {
+      chatNotificationsEnabled = chat
+      tapNotificationsEnabled = taps
+      foregroundNotificationsEnabled = foreground
+      try {
+        context.applicationContext
+          .getSharedPreferences(NOTIFICATION_PREFS_NAME, Context.MODE_PRIVATE)
+          .edit()
+          .putBoolean("chatEnabled", chat)
+          .putBoolean("tapsEnabled", taps)
+          .putBoolean("foregroundEnabled", foreground)
+          .apply()
+      } catch (t: Throwable) {
+        Log.w("FCM", "Failed to persist notification preferences", t)
+      }
+    }
+
+    @Synchronized
+    fun ensureFirebaseInitialized(context: Context): Boolean {
+      return try {
+        val spoofedContext = SpoofedContext(context.applicationContext)
+        if (FirebaseApp.getApps(spoofedContext).isEmpty()) {
+          val options = FirebaseOptions.Builder()
+            .setApplicationId(context.getString(R.string.fcm_google_app_id))
+            .setProjectId(context.getString(R.string.fcm_project_id))
+            .setApiKey(context.getString(R.string.fcm_google_api_key))
+            .setGcmSenderId(context.getString(R.string.fcm_gcm_defaultSenderId))
+            .build()
+          FirebaseApp.initializeApp(spoofedContext, options)
+          Log.d("FCM", "Firebase initialized with spoofed context")
+        }
+        true
+      } catch (t: Throwable) {
+        Log.e("FCM", "Firebase initialization failed; continuing without push", t)
+        false
+      }
+    }
 
     fun isOnTapsScreen(): Boolean {
       if (!inForeground) return false
@@ -219,10 +278,11 @@ class MainActivity : TauriActivity() {
     }
     mainHandler.postDelayed({ dismissSplash() }, 45000)
     activityRef = WeakReference(this)
+    loadPersistedNotificationPreferences(this)
     // Run off the main thread — createNotificationChannel makes IPC calls to
     // NotificationManagerService that can block for several seconds on some
     // devices (OxygenOS in particular) and cause a startup ANR.
-    localNotifExecutor.execute { ensureNotificationChannels() }
+    localNotifExecutor.execute { NotificationPoster.ensureNotificationChannels(this) }
     initFirebase()
     handleNotificationIntent(intent)
   }
@@ -314,6 +374,11 @@ class MainActivity : TauriActivity() {
     super.onPause()
   }
 
+  override fun onStop() {
+    inForeground = false
+    super.onStop()
+  }
+
   /**
    * JavaScript bridge exposed as `window.FreeGrindBridge`. Frontend calls
    * `setActiveRoute(path + search)` whenever the React route or document
@@ -331,9 +396,12 @@ class MainActivity : TauriActivity() {
     fun setNotificationPreferences(json: String) {
       try {
         val obj = JSONObject(json)
-        chatNotificationsEnabled = obj.optBoolean("chatEnabled", true)
-        tapNotificationsEnabled = obj.optBoolean("tapsEnabled", true)
-        foregroundNotificationsEnabled = obj.optBoolean("foregroundEnabled", true)
+        savePersistedNotificationPreferences(
+          this@MainActivity,
+          obj.optBoolean("chatEnabled", true),
+          obj.optBoolean("tapsEnabled", true),
+          obj.optBoolean("foregroundEnabled", true),
+        )
         Log.d(
           "FCM",
           "JsBridge.setNotificationPreferences chat=$chatNotificationsEnabled taps=$tapNotificationsEnabled foreground=$foregroundNotificationsEnabled",
@@ -341,6 +409,90 @@ class MainActivity : TauriActivity() {
       } catch (e: Exception) {
         Log.e("FCM", "Failed to parse notification preferences", e)
       }
+    }
+
+    @JavascriptInterface
+    fun requestNotificationPermission(): Boolean {
+      if (checkNotificationPermission()) {
+        return true
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        runOnUiThread {
+          ActivityCompat.requestPermissions(
+            this@MainActivity,
+            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+            REQUEST_POST_NOTIFICATIONS,
+          )
+        }
+        return false
+      }
+      openNotificationSettings()
+      return false
+    }
+
+    @JavascriptInterface
+    fun openNotificationSettings() {
+      runOnUiThread {
+        try {
+          val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+              putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+          } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+              data = Uri.parse("package:$packageName")
+            }
+          }
+          startActivity(intent)
+        } catch (t: Throwable) {
+          Log.w("FCM", "Failed to open notification settings", t)
+        }
+      }
+    }
+
+    @JavascriptInterface
+    fun isIgnoringBatteryOptimizations(): Boolean {
+      return try {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        pm.isIgnoringBatteryOptimizations(packageName)
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+    @JavascriptInterface
+    fun requestIgnoreBatteryOptimizations(): Boolean {
+      return try {
+        runOnUiThread {
+          try {
+            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+              data = Uri.parse("package:$packageName")
+            }
+            startActivity(intent)
+          } catch (t: Throwable) {
+            Log.w("FCM", "Battery optimization request intent failed", t)
+          }
+        }
+        true
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+    @JavascriptInterface
+    fun refreshFcmToken() {
+      initFirebase()
+    }
+
+    @JavascriptInterface
+    fun sendTestNotification(): Boolean {
+      if (!checkNotificationPermission()) {
+        return false
+      }
+      localNotifExecutor.execute {
+        NotificationPoster.postTestNotification(this@MainActivity)
+      }
+      return true
     }
 
     /**
@@ -494,73 +646,24 @@ class MainActivity : TauriActivity() {
   }
 
   private fun initFirebase() {
+    if (!ensureFirebaseInitialized(this)) {
+      return
+    }
     try {
-      val spoofedContext = SpoofedContext(applicationContext)
-      val options = FirebaseOptions.Builder()
-        .setApplicationId(getString(R.string.fcm_google_app_id))
-        .setProjectId(getString(R.string.fcm_project_id))
-        .setApiKey(getString(R.string.fcm_google_api_key))
-        .setGcmSenderId(getString(R.string.fcm_gcm_defaultSenderId))
-        .build()
-
-      if (FirebaseApp.getApps(spoofedContext).isEmpty()) {
-        FirebaseApp.initializeApp(spoofedContext, options)
-      }
-      Log.d("FCM", "Firebase initialized with spoofed context")
-
-      try {
-        FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
-          if (task.isSuccessful) {
-            val token = task.result
-            latestFcmToken = token
-            Log.d("FCM", "Push token fetched successfully (len=${token.length})")
-            Log.v("FCM", "Push token value: $token")
-            dispatchFcmTokenToWebview(token, 0)
-          } else {
-            Log.w("FCM", "Failed to get push token", task.exception)
-          }
+      FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+        if (task.isSuccessful) {
+          val token = task.result
+          latestFcmToken = token
+          Log.d("FCM", "Push token fetched successfully (len=${token.length})")
+          Log.v("FCM", "Push token value: $token")
+          dispatchFcmTokenToWebview(token, 0)
+        } else {
+          Log.w("FCM", "Failed to get push token", task.exception)
         }
-      } catch (t: Throwable) {
-        Log.e("FCM", "Firebase Messaging unavailable; continuing without push token", t)
       }
     } catch (t: Throwable) {
-      Log.e("FCM", "Firebase initialization failed; continuing without push", t)
+      Log.e("FCM", "Firebase Messaging unavailable; continuing without push token", t)
     }
-  }
-
-  private fun ensureNotificationChannels() {
-    val notificationManager = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-
-    // Note: We use the "_v2" suffix to ensure custom sound and high importance
-    // settings are applied correctly even on devices that already had previous versions.
-    // Channel names come from the active AppDisguise identity — "Chat
-    // Messages"/"Taps" normally, something generic while a decoy is active
-    // (see AppDisguise.kt) so Android's own notification settings screen
-    // doesn't give the disguise away.
-    val chatChannel = NotificationChannel(
-      AppDisguise.CHAT_CHANNEL_ID,
-      AppDisguise.channelName(this, isTap = false),
-      NotificationManager.IMPORTANCE_HIGH
-    ).apply {
-      description = "Notifications for new chat messages"
-      enableLights(true)
-      enableVibration(true)
-      setShowBadge(true)
-    }
-
-    val tapsChannel = NotificationChannel(
-      AppDisguise.TAPS_CHANNEL_ID,
-      AppDisguise.channelName(this, isTap = true),
-      NotificationManager.IMPORTANCE_HIGH
-    ).apply {
-      description = "Notifications for incoming taps"
-      enableLights(true)
-      enableVibration(true)
-      setShowBadge(true)
-    }
-
-    notificationManager.createNotificationChannel(chatChannel)
-    notificationManager.createNotificationChannel(tapsChannel)
   }
 
   private fun dispatchFcmTokenToWebview(token: String, attempt: Int) {

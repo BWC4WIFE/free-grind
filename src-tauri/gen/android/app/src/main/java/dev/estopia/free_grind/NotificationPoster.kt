@@ -15,6 +15,9 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.graphics.drawable.IconCompat
+import android.os.Build
+import android.content.pm.PackageManager
+import android.Manifest
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -55,7 +58,84 @@ object NotificationPoster {
         return alreadyNotified
     }
 
+    fun ensureNotificationChannels(context: Context) {
+        val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val soundUri: Uri = Uri.parse(
+            "${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/${R.raw.free_grind_message}"
+        )
+        val audioAttributes = AudioAttributes.Builder()
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .build()
+
+        val specs = listOf(
+            Triple(AppDisguise.CHAT_CHANNEL_ID, AppDisguise.channelName(context, false), "Notifications for new chat messages"),
+            Triple(AppDisguise.TAPS_CHANNEL_ID, AppDisguise.channelName(context, true), "Notifications for incoming taps"),
+        )
+        for ((id, name, desc) in specs) {
+            val channel = NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH).apply {
+                description = desc
+                enableLights(true)
+                enableVibration(true)
+                setShowBadge(true)
+                setSound(soundUri, audioAttributes)
+            }
+            notificationManager.createNotificationChannel(channel)
+        }
+    }
+
+    fun postTestNotification(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!nm.areNotificationsEnabled()) {
+            return false
+        }
+        ensureNotificationChannels(context)
+
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            9001,
+            intent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val soundUri = Uri.parse(
+            "${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/${R.raw.free_grind_message}"
+        )
+        val notification = NotificationCompat.Builder(context, AppDisguise.CHAT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_silhouette)
+            .setContentTitle("Notifications Working")
+            .setContentText("Push channel & sound are configured on this device.")
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .setSound(soundUri)
+            .build()
+
+        return try {
+            nm.notify("test-notification", 9001, notification)
+            true
+        } catch (t: Throwable) {
+            Log.e("FCM", "postTestNotification failed", t)
+            false
+        }
+    }
+
     fun postNotification(context: Context, payload: JSONObject) {
+        MainActivity.loadPersistedNotificationPreferences(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.w("FCM", "Skipping notification: POST_NOTIFICATIONS permission not granted")
+            return
+        }
         val title = normalizeSenderName(payload.optString("senderName"))
         val text = payload.optString("bodyText", "Sent you a message")
         val isTap = payload.optBoolean("isTap", false)
@@ -107,27 +187,18 @@ object NotificationPoster {
 
         // _v2 suffix forces re-creation so the custom sound takes effect on existing installs.
         val channelId = if (isTap) AppDisguise.TAPS_CHANNEL_ID else AppDisguise.CHAT_CHANNEL_ID
-        val channelName = AppDisguise.channelName(context, isTap)
         val notificationId = notificationKey.hashCode()
 
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!notificationManager.areNotificationsEnabled()) {
+            Log.w("FCM", "Skipping notification: OS notifications disabled for package")
+            return
+        }
 
+        ensureNotificationChannels(context)
         val soundUri: Uri = Uri.parse(
             "${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/${R.raw.free_grind_message}"
         )
-        val audioAttributes = AudioAttributes.Builder()
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-            .build()
-        val channel = NotificationChannel(
-            channelId,
-            channelName,
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = if (isTap) "Notifications for incoming taps" else "Notifications for new chat messages"
-            setSound(soundUri, audioAttributes)
-        }
-        notificationManager.createNotificationChannel(channel)
         Log.d(
             "FCM",
             "Using notification channel=$channelId notificationId=$notificationId key=$notificationKey action=${if (isTap) "taps" else conversationId}",
@@ -198,8 +269,12 @@ object NotificationPoster {
             builder.setContentTitle(title).setContentText(text)
         }
 
-        notificationManager.notify(notificationKey, NOTIFICATION_INSTANCE_ID, builder.build())
-        Log.d("FCM", "Local notification posted successfully")
+        try {
+            notificationManager.notify(notificationKey, NOTIFICATION_INSTANCE_ID, builder.build())
+            Log.d("FCM", "Local notification posted successfully")
+        } catch (t: Throwable) {
+            Log.e("FCM", "notificationManager.notify failed", t)
+        }
     }
 
     private fun getNotificationAvatarBitmap(context: Context, rawData: JSONObject?): Bitmap {
@@ -258,15 +333,15 @@ object NotificationPoster {
 
         return try {
             val connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 3000
-            connection.readTimeout = 3000
+            connection.connectTimeout = 1500
+            connection.readTimeout = 1500
             connection.instanceFollowRedirects = true
             connection.doInput = true
             connection.connect()
             val bitmap = connection.inputStream.use { stream -> BitmapFactory.decodeStream(stream) }
             if (bitmap != null) cache.put(url, bitmap)
             bitmap
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
             Log.w("FCM", "Failed to load $label for notification", error)
             null
         }
