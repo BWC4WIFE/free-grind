@@ -17,6 +17,7 @@ import {
 	Hourglass,
 	ImagePlus,
 	Images,
+	Languages,
 	Loader2,
 	Lock,
 	MapPin,
@@ -92,7 +93,13 @@ import { isAlbumCachedLocally } from "../../../services/albumStore";
 import { getThumbImageUrl } from "../../../utils/media";
 import { formatDistance } from "../gridpage/utils";
 import { ProfileImage } from "../../../components/ui/profile-image";
-import { ChatThreadMessages } from "./ChatThreadMessages";
+import { ChatThreadMessages, type MessageTranslationEntry } from "./ChatThreadMessages";
+import {
+	containsThaiScript,
+	getSmartTargetLanguage,
+	translateThaiText,
+	type TranslationTargetLang,
+} from "../../../services/thaiTranslate";
 import { AudioMessagePlayer } from "./AudioMessagePlayer";
 import { ConfirmDialog } from "../../../components/ui/confirm-dialog";
 import { PromptDialog } from "../../../components/ui/prompt-dialog";
@@ -436,6 +443,53 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 		};
 	}, []);
 
+	const [translationsByMessageId, setTranslationsByMessageId] = useState<
+		Record<string, MessageTranslationEntry>
+	>({});
+	const [isTranslatingDraft, setIsTranslatingDraft] = useState(false);
+
+	const handleTranslateMessage = useCallback(
+		(messageId: string, text: string, explicitTarget?: TranslationTargetLang) => {
+			const targetLang = explicitTarget ?? getSmartTargetLanguage(text);
+			setTranslationsByMessageId((prev) => ({
+				...prev,
+				[messageId]: { status: "loading", targetLang },
+			}));
+			void translateThaiText(text, targetLang)
+				.then((result) => {
+					setTranslationsByMessageId((prev) => ({
+						...prev,
+						[messageId]: {
+							status: "done",
+							translatedText: result.translatedText,
+							targetLang: result.targetLang,
+						},
+					}));
+				})
+				.catch((error: unknown) => {
+					appLog.warn("[ThaiTranslate] Failed to translate message", error);
+					setTranslationsByMessageId((prev) => ({
+						...prev,
+						[messageId]: {
+							status: "error",
+							targetLang,
+							error: error instanceof Error ? error.message : String(error),
+						},
+					}));
+				});
+		},
+		[],
+	);
+
+	const handleDismissTranslation = useCallback((messageId: string) => {
+		setTranslationsByMessageId((prev) => {
+			if (!(messageId in prev)) return prev;
+			const next = { ...prev };
+			delete next[messageId];
+			return next;
+		});
+	}, []);
+
 	const startRecording = useCallback(async () => {
 		if (isRecording) return;
 		try {
@@ -713,6 +767,23 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 	});
 	const isLockedToOtherProfile = isLockedFor(activeProfileLock, userId);
 	const lockedOwnerLabel = activeProfileLock ? resolveOwnerLabel(activeProfileLock) : null;
+
+	const handleTranslateDraft = useCallback(() => {
+		const trimmed = draft.trim();
+		if (!trimmed || isTranslatingDraft) return;
+		setIsTranslatingDraft(true);
+		void translateThaiText(trimmed)
+			.then((result) => {
+				setDraft(result.translatedText);
+			})
+			.catch((error: unknown) => {
+				appLog.warn("[ThaiTranslate] Failed to translate draft", error);
+				toast.error(t("chat.translation.failed", { defaultValue: "Translation failed" }));
+			})
+			.finally(() => {
+				setIsTranslatingDraft(false);
+			});
+	}, [draft, isTranslatingDraft, setDraft, t]);
 
 	// Account-wide (not per-conversation) video-call allowance — read from the
 	// shared cache VideoCallManager already keeps populated (fetched once at
@@ -2080,6 +2151,9 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 						isArchived={isArchived}
 						ownProfilePhotoUrl={ownProfilePhotoUrl}
 						localNickname={localNickname}
+						translationsByMessageId={translationsByMessageId}
+						onTranslateMessage={handleTranslateMessage}
+						onDismissTranslation={handleDismissTranslation}
 				/>
 				)
 			) : (
@@ -2476,13 +2550,39 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 									<Square className="h-4 w-4 fill-current" />
 								</button>
 							) : draft.trim().length > 0 || isSending ? (
-								<button
-									type="submit"
-									disabled={isSending || !!pendingLocationShare || draft.trim().length === 0}
-									className="shrink-0 inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--accent)] transition hover:opacity-80 disabled:opacity-30"
-								>
-									{isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <SendHorizontal className="h-4 w-4" />}
-								</button>
+								<div className="flex items-center gap-0.5 shrink-0">
+									{!isSending && draft.trim().length > 0 && (
+										<button
+											type="button"
+											onClick={handleTranslateDraft}
+											disabled={isTranslatingDraft}
+											title={
+												containsThaiScript(draft)
+													? t("chat.actions.translate_to_english", { defaultValue: "Translate to English" })
+													: t("chat.actions.translate_to_thai", { defaultValue: "Translate to Thai (แปลเป็นไทย)" })
+											}
+											aria-label={
+												containsThaiScript(draft)
+													? t("chat.actions.translate_to_english", { defaultValue: "Translate to English" })
+													: t("chat.actions.translate_to_thai", { defaultValue: "Translate to Thai (แปลเป็นไทย)" })
+											}
+											className="shrink-0 inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--surface-2)] hover:text-[var(--accent)] disabled:opacity-40"
+										>
+											{isTranslatingDraft ? (
+												<Loader2 className="h-4 w-4 animate-spin" />
+											) : (
+												<Languages className="h-4 w-4" />
+											)}
+										</button>
+									)}
+									<button
+										type="submit"
+										disabled={isSending || !!pendingLocationShare || draft.trim().length === 0}
+										className="shrink-0 inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--accent)] transition hover:opacity-80 disabled:opacity-30"
+									>
+										{isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <SendHorizontal className="h-4 w-4" />}
+									</button>
+								</div>
 							) : (
 								<button
 									type="button"
@@ -3057,6 +3157,18 @@ export function ChatThreadPanel(props: ChatThreadPanelProps) {
 									}
 
 									if (hasText) {
+										const isThai = containsThaiScript(body.text);
+										rows.push({
+											key: "translate",
+											icon: <Languages className="h-3.5 w-3.5" />,
+											label: isThai
+												? t("chat.actions.translate_to_english", { defaultValue: "Translate to English" })
+												: t("chat.actions.translate_to_thai", { defaultValue: "Translate to Thai (แปลเป็นไทย)" }),
+											onClick: () => {
+												setOpenMessageActionId(null);
+												handleTranslateMessage(message.messageId, body.text);
+											},
+										});
 										rows.push({
 											key: "saved-phrase",
 											icon: <MessageSquarePlus className="h-3.5 w-3.5" />,

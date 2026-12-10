@@ -1255,7 +1255,9 @@
       "ban_word_prompt": "Trim this message down to the specific keyword you want to ban:",
       "ban_name_prompt": "Trim this down to the exact name or phrase you want to ban:",
       "ban_word_confirm": "Add",
-      "ban_word_added": "Added \"{{word}}\" to forbidden keywords!"
+      "ban_word_added": "Added \"{{word}}\" to forbidden keywords!",
+      "translate_to_english": "Translate to English",
+      "translate_to_thai": "Translate to Thai (แปลเป็นไทย)"
     },
     "system": {
       "blocked_by_self": "You blocked this person",
@@ -1382,6 +1384,13 @@
     },
     "archived": {
       "filter_label": "Archived"
+    },
+    "translation": {
+      "translating": "Translating…",
+      "failed": "Translation failed",
+      "translated_to_thai": "Translated to Thai",
+      "translated_to_english": "Translated to English",
+      "hide": "Hide translation"
     }
   },
   "chat_drawer": {
@@ -1547,8 +1556,6 @@
     "x": "X",
     "facebook": "Facebook",
     "close_profile_details": "Close profile details",
-    "previous_profile": "Previous profile",
-    "next_profile": "Next profile",
     "open_chat": "Open chat",
     "quick_message_placeholder": "Message...",
     "quick_message_send": "Send message",

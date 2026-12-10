@@ -1,4 +1,4 @@
-import { Album, Ban, Copy, Download, Eye, History, Hourglass, Loader2, Lock, MessageCircleQuestion, MessageSquarePlus, Mic, MoreVertical, PhoneOff, Play, Repeat2, Reply, ShieldCheck, Trash2, Undo2, Video, VideoOff, ImageOff } from "lucide-react";
+import { Album, Ban, Copy, Download, Eye, History, Hourglass, Languages, Loader2, Lock, MessageCircleQuestion, MessageSquarePlus, Mic, MoreVertical, PhoneOff, Play, Repeat2, Reply, ShieldCheck, Trash2, Undo2, Video, VideoOff, ImageOff, X } from "lucide-react";
 import { createPortal } from "react-dom";
 import { MapLocationPreview } from "../gridpage/components/MapLocationPreview";
 import { ConfirmDialog } from "../../../components/ui/confirm-dialog";
@@ -12,6 +12,7 @@ import toast from "react-hot-toast";
 import { appLog } from "../../../utils/logger";
 import { isIos, saveMediaToDevice } from "../../../services/saveMedia";
 import { loadSavedPhrases, saveSavedPhrases } from "../../../services/savedPhrases";
+import { containsThaiScript, type TranslationTargetLang } from "../../../services/thaiTranslate";
 import type { ConversationEntry, Message } from "../../../types/messages";
 import type { UiMessage } from "../../../types/chat-page";
 import { ProfileImage } from "../../../components/ui/profile-image";
@@ -58,6 +59,13 @@ import {
 	isLocalClientMessageId,
 } from "./chatUtils";
 
+export type MessageTranslationEntry = {
+	status: "loading" | "done" | "error";
+	translatedText?: string;
+	targetLang?: TranslationTargetLang;
+	error?: string;
+};
+
 type ChatThreadMessagesProps = {
 	isDesktop: boolean;
 	selectedConversation: ConversationEntry;
@@ -101,6 +109,9 @@ type ChatThreadMessagesProps = {
 	isArchived?: boolean;
 	ownProfilePhotoUrl?: string | null;
 	localNickname?: string | null;
+	translationsByMessageId?: Record<string, MessageTranslationEntry>;
+	onTranslateMessage?: (messageId: string, text: string, targetLang?: TranslationTargetLang) => void;
+	onDismissTranslation?: (messageId: string) => void;
 };
 
 const KNOWN_REPLY_TYPES = new Set([
@@ -333,6 +344,9 @@ export function ChatThreadMessages({
 	isArchived = false,
 	ownProfilePhotoUrl = null,
 	localNickname = null,
+	translationsByMessageId,
+	onTranslateMessage,
+	onDismissTranslation,
 }: ChatThreadMessagesProps) {
 	const { t } = useTranslation();
 	useLocalMediaCache();
@@ -723,6 +737,17 @@ export function ChatThreadMessages({
 		}
 
 		if (hasText) {
+			if (onTranslateMessage) {
+				const isThai = containsThaiScript(body.text);
+				actions.push({
+					key: "translate",
+					label: isThai
+						? t("chat.actions.translate_to_english", { defaultValue: "Translate to English" })
+						: t("chat.actions.translate_to_thai", { defaultValue: "Translate to Thai (แปลเป็นไทย)" }),
+					icon: <Languages className="h-4 w-4" />,
+					onClick: () => onTranslateMessage(message.messageId, body.text),
+				});
+			}
 			actions.push({
 				key: "saved-phrase",
 				label: t("chat.actions.add_to_saved_phrases", { defaultValue: "Add to saved phrases" }),
@@ -2080,9 +2105,132 @@ export function ChatThreadMessages({
                                                 <p className="whitespace-pre-wrap break-words">{displayText}</p>
                                             </div>
                                         ) : (
-                                            <p className="whitespace-pre-wrap break-words select-text">
-                                                {renderTextWithLinks(displayText, mine, (url) => requestOpenLink(url))}
-                                            </p>
+                                            <>
+                                                <p className="whitespace-pre-wrap break-words select-text">
+                                                    {renderTextWithLinks(displayText, mine, (url) => requestOpenLink(url))}
+                                                </p>
+                                                {(() => {
+                                                    const translation = translationsByMessageId?.[message.messageId];
+                                                    if (!translation) return null;
+                                                    const sourceText =
+                                                        typeof (message.body as any)?.text === "string" && (message.body as any).text.trim().length > 0
+                                                            ? (message.body as any).text
+                                                            : displayText;
+                                                    return (
+                                                        <div
+                                                            className={`mt-2 rounded-lg border px-2.5 py-2 text-xs ${
+                                                                mine
+                                                                    ? "border-black/20 bg-black/15"
+                                                                    : "border-[var(--border)] bg-[var(--surface-2)]/70"
+                                                            }`}
+                                                        >
+                                                            {translation.status === "loading" ? (
+                                                                <div className="flex items-center gap-1.5 opacity-80">
+                                                                    <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                                                                    <span>{t("chat.translation.translating", { defaultValue: "Translating…" })}</span>
+                                                                </div>
+                                                            ) : translation.status === "error" ? (
+                                                                <div className="flex items-center justify-between gap-2">
+                                                                    <span className="opacity-85">
+                                                                        {t("chat.translation.failed", { defaultValue: "Translation failed" })}
+                                                                    </span>
+                                                                    <div className="flex items-center gap-1.5 shrink-0">
+                                                                        {onTranslateMessage && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    onTranslateMessage(message.messageId, sourceText, translation.targetLang);
+                                                                                }}
+                                                                                className="underline font-semibold hover:opacity-80"
+                                                                            >
+                                                                                {t("chat.retry", { defaultValue: "Retry" })}
+                                                                            </button>
+                                                                        )}
+                                                                        {onDismissTranslation && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    onDismissTranslation(message.messageId);
+                                                                                }}
+                                                                                aria-label={t("common.close", { defaultValue: "Close" })}
+                                                                                className="rounded p-0.5 opacity-75 hover:opacity-100"
+                                                                            >
+                                                                                <X className="h-3 w-3" />
+                                                                            </button>
+                                                                        )}
+                                                                    </div>
+                                                                </div>
+                                                            ) : (
+                                                                <div>
+                                                                    <div className="flex items-center justify-between gap-2 mb-1">
+                                                                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide opacity-75">
+                                                                            <Languages className="h-3 w-3 shrink-0" />
+                                                                            {translation.targetLang === "th"
+                                                                                ? t("chat.translation.translated_to_thai", { defaultValue: "Translated to Thai" })
+                                                                                : t("chat.translation.translated_to_english", { defaultValue: "Translated to English" })}
+                                                                        </span>
+                                                                        <div className="flex items-center gap-1 shrink-0">
+                                                                            {onTranslateMessage && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        onTranslateMessage(
+                                                                                            message.messageId,
+                                                                                            sourceText,
+                                                                                            translation.targetLang === "th" ? "en" : "th",
+                                                                                        );
+                                                                                    }}
+                                                                                    title={
+                                                                                        translation.targetLang === "th"
+                                                                                            ? t("chat.actions.translate_to_english", { defaultValue: "Translate to English" })
+                                                                                            : t("chat.actions.translate_to_thai", { defaultValue: "Translate to Thai (แปลเป็นไทย)" })
+                                                                                    }
+                                                                                    className="rounded px-1 py-0.5 text-[10px] font-semibold opacity-75 hover:opacity-100 hover:bg-black/10"
+                                                                                >
+                                                                                    {translation.targetLang === "th" ? "EN" : "TH"}
+                                                                                </button>
+                                                                            )}
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={(e) => {
+                                                                                    e.stopPropagation();
+                                                                                    if (translation.translatedText) {
+                                                                                        void navigator.clipboard.writeText(translation.translatedText);
+                                                                                        toast.success(t("chat.toasts.copied"));
+                                                                                    }
+                                                                                }}
+                                                                                aria-label={t("chat.actions.copy", { defaultValue: "Copy" })}
+                                                                                className="rounded p-0.5 opacity-75 hover:opacity-100 hover:bg-black/10"
+                                                                            >
+                                                                                <Copy className="h-3 w-3" />
+                                                                            </button>
+                                                                            {onDismissTranslation && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        onDismissTranslation(message.messageId);
+                                                                                    }}
+                                                                                    aria-label={t("chat.translation.hide", { defaultValue: "Hide translation" })}
+                                                                                    className="rounded p-0.5 opacity-75 hover:opacity-100 hover:bg-black/10"
+                                                                                >
+                                                                                    <X className="h-3 w-3" />
+                                                                                </button>
+                                                                            )}
+                                                                        </div>
+                                                                    </div>
+                                                                    <p className="whitespace-pre-wrap break-words select-text text-[13px] leading-snug">
+                                                                        {translation.translatedText}
+                                                                    </p>
+                                                                </div>
+                                                            )}
+                                                        </div>
+                                                    );
+                                                })()}
+                                            </>
                                         )
                                     ) : null}
                                     </div>

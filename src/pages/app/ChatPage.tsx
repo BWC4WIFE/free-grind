@@ -1315,12 +1315,11 @@ export function ChatPage() {
 		}
 		let cancelled = false;
 		void chatDb
-			.listConversations({ includeArchived: true })
-			.then(async (stored) => {
+			.listArchivedConversations()
+			.then(async (archived) => {
 				if (cancelled) {
 					return;
 				}
-				const archived = stored.filter((c) => c.archived);
 				appLog.debug(
 					`[ChatPage] hydrated ${archived.length} archived conversation(s) from chatDb`,
 				);
@@ -1358,16 +1357,16 @@ export function ChatPage() {
 					return;
 				}
 				// Re-verify against chatDb one last time right before committing —
-				// `stored`'s archived flag was read before the withPreviews pass
-				// above (which awaits a per-conversation chatDb.getMessages call),
-				// so a live unblock reconciliation (a WS event, or another mounted
-				// page) landing during that window would already have correctly
+				// `archived` was read before the withPreviews pass above (which
+				// awaits a per-conversation chatDb.getMessages call), so a live
+				// unblock reconciliation (a WS event, or another mounted page)
+				// landing during that window would already have correctly
 				// unarchived this conversation elsewhere, only for this hydration's
 				// now-stale snapshot to blindly re-add it here and hide it again.
 				const stillArchivedIds = new Set(
-					(await chatDb.listConversations({ includeArchived: true }).catch(() => stored))
-						.filter((c) => c.archived)
-						.map((c) => c.conversationId),
+					await chatDb
+						.listArchivedConversationIds()
+						.catch(() => archived.map((c) => c.conversationId)),
 				);
 				if (cancelled) {
 					return;

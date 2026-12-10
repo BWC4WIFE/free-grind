@@ -1023,6 +1023,30 @@ export async function listConversations(options?: {
 	return rows.map(rowToStoredConversation);
 }
 
+export async function hasAnyConversation(): Promise<boolean> {
+	const db = await getDb();
+	const rows = await db.select<{ present: number }[]>(
+		"SELECT 1 AS present FROM conversations LIMIT 1",
+	);
+	return rows.length > 0;
+}
+
+export async function listArchivedConversations(): Promise<StoredConversation[]> {
+	const db = await getDb();
+	const rows = await db.select<ConversationRow[]>(
+		"SELECT * FROM conversations WHERE archived = 1 ORDER BY pinned DESC, last_activity_timestamp DESC",
+	);
+	return rows.map(rowToStoredConversation);
+}
+
+export async function listArchivedConversationIds(): Promise<string[]> {
+	const db = await getDb();
+	const rows = await db.select<{ conversation_id: string }[]>(
+		"SELECT conversation_id FROM conversations WHERE archived = 1",
+	);
+	return rows.map((r) => r.conversation_id);
+}
+
 /**
  * Unarchived conversations recent (or pinned) enough that they'd belong on
  * the same inbox page as `sinceTimestamp` — used to recover a conversation

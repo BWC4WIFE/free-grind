@@ -500,8 +500,8 @@ export async function shouldOfferReinstallRestorePrompt(userId: number | null): 
 		return false;
 	}
 	try {
-		const conversations = await chatDb.listConversations({ includeArchived: true });
-		if (conversations.length > 0) {
+		const hasConversations = await chatDb.hasAnyConversation();
+		if (hasConversations) {
 			// Active install already has conversations locally — never nag.
 			window.localStorage.setItem(`${RESTORE_PROMPT_DISMISSED_PREFIX}${userId}`, "1");
 			return false;
