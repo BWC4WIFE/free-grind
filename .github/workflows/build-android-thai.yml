@@ -29,10 +29,9 @@ jobs:
           java-version: '21'
           cache: gradle
 
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
 
       - name: Install Android SDK components
         run: |
@@ -44,6 +43,7 @@ jobs:
 
       - name: Accept Android licenses
         run: yes | sdkmanager --licenses
+
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
