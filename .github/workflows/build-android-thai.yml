@@ -32,6 +32,9 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        # setup-android@v3 defaults to the removed 'tools' package when packages is omitted.
+        with:
+          packages: platform-tools
 
       - name: Install Android SDK components
         run: |
